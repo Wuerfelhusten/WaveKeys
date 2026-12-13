@@ -56,11 +56,14 @@ pub struct Handles {
     pub paused: watch::Sender<bool>,
     /// Whether the keyboard hook should take over media keys.
     pub key_gate: Arc<AtomicBool>,
+    /// Actions from the overlay (slider drag, icon click).
+    pub actions: mpsc::UnboundedSender<Action>,
 }
 
 /// Starts the backend thread.
 pub fn spawn(config: Config, events: mpsc::UnboundedSender<Event>) -> anyhow::Result<Handles> {
     let (keys_tx, keys) = mpsc::channel(KEY_QUEUE);
+    let (actions_tx, actions) = mpsc::unbounded_channel();
     let (config_tx, config) = watch::channel(config);
     let (foreground_tx, foreground) = watch::channel(None);
     let (paused_tx, paused) = watch::channel(false);
@@ -70,6 +73,7 @@ pub fn spawn(config: Config, events: mpsc::UnboundedSender<Event>) -> anyhow::Re
         foreground,
         paused,
         keys,
+        actions,
         key_gate: Arc::clone(&key_gate),
         events,
         published: None,
@@ -86,6 +90,7 @@ pub fn spawn(config: Config, events: mpsc::UnboundedSender<Event>) -> anyhow::Re
         .context("start the backend thread")?;
     Ok(Handles {
         keys: keys_tx,
+        actions: actions_tx,
         config: config_tx,
         foreground: foreground_tx,
         paused: paused_tx,
@@ -98,6 +103,7 @@ struct Backend {
     foreground: watch::Receiver<Option<String>>,
     paused: watch::Receiver<bool>,
     keys: mpsc::Receiver<Key>,
+    actions: mpsc::UnboundedReceiver<Action>,
     key_gate: Arc<AtomicBool>,
     events: mpsc::UnboundedSender<Event>,
     published: Option<Connection>,
@@ -193,17 +199,17 @@ impl Backend {
                 }
                 key = self.keys.recv() => {
                     let Some(key) = key else { return Disconnect::Shutdown };
-                    for action in coalesce(key, &mut self.keys) {
-                        if let Err(error) = self.perform(&mut link, action).await {
-                            warn!(%error, "could not change the volume");
-                            if is_transport(&error) {
-                                return Disconnect::Lost;
-                            }
-                            // A rejected request may mean the mirror is outdated.
-                            if link.refresh().await.is_err() {
-                                return Disconnect::Lost;
-                            }
-                        }
+                    let actions = coalesce(key, &mut self.keys);
+                    if let Err(disconnect) = self.perform_all(&mut link, actions).await {
+                        return disconnect;
+                    }
+                }
+                action = self.actions.recv() => {
+                    let Some(action) = action else { return Disconnect::Shutdown };
+                    let pending = iter::from_fn(|| self.actions.try_recv().ok());
+                    let actions = squash_sets(iter::once(action).chain(pending));
+                    if let Err(disconnect) = self.perform_all(&mut link, actions).await {
+                        return disconnect;
                     }
                 }
                 changed = self.config.changed() => {
@@ -219,6 +225,24 @@ impl Backend {
             }
             self.update_gate(Some(&link.snapshot));
         }
+    }
+
+    /// Performs `actions` in order; a failed request ends the connection or
+    /// refreshes the mirror.
+    async fn perform_all(&self, link: &mut Link, actions: Vec<Action>) -> Result<(), Disconnect> {
+        for action in actions {
+            if let Err(error) = self.perform(link, action).await {
+                warn!(%error, "could not change the volume");
+                if is_transport(&error) {
+                    return Err(Disconnect::Lost);
+                }
+                // A rejected request may mean the mirror is outdated.
+                if link.refresh().await.is_err() {
+                    return Err(Disconnect::Lost);
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn perform(&self, link: &mut Link, action: Action) -> wavelink::Result<()> {
@@ -350,6 +374,19 @@ fn is_transport(error: &wavelink::Error) -> bool {
     )
 }
 
+/// Keeps only the last of consecutive `Set` actions: while dragging, only the
+/// latest slider position matters.
+fn squash_sets(actions: impl Iterator<Item = Action>) -> Vec<Action> {
+    let mut squashed: Vec<Action> = Vec::new();
+    for action in actions {
+        if let (Action::Set(_), Some(Action::Set(_))) = (action, squashed.last()) {
+            squashed.pop();
+        }
+        squashed.push(action);
+    }
+    squashed
+}
+
 /// Turns `first` and all queued key presses into actions. Consecutive volume
 /// steps are summed so that a held key causes one request per batch.
 fn coalesce(first: Key, queue: &mut mpsc::Receiver<Key>) -> Vec<Action> {
@@ -398,6 +435,21 @@ mod tests {
         assert_eq!(
             coalesce(Key::VolumeUp, &mut queue),
             [Action::Step(1), Action::ToggleMute, Action::Step(-1)]
+        );
+    }
+
+    #[test]
+    fn only_the_last_of_consecutive_sets_is_kept() {
+        let actions = [
+            Action::Set(0.1),
+            Action::Set(0.2),
+            Action::ToggleMute,
+            Action::Set(0.3),
+            Action::Set(0.4),
+        ];
+        assert_eq!(
+            squash_sets(actions.into_iter()),
+            [Action::Set(0.2), Action::ToggleMute, Action::Set(0.4)]
         );
     }
 

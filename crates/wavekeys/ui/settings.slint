@@ -86,7 +86,11 @@ component Row inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        @children
+        // Controls are centered vertically, like in Windows Settings.
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
     }
 
     touch := TouchArea {
@@ -198,7 +202,7 @@ export component SettingsWindow inherits Window {
     property <bool> appearance-open;
 
     title: "WaveKeys";
-    icon: @image-url("../assets/waveinput.svg");
+    icon: @image-url("../assets/wavekeys.svg");
     default-font-family: "Segoe UI Variable Text";
     default-font-size: 14px;
     preferred-width: 640px;

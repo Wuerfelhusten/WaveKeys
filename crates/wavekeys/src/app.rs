@@ -16,7 +16,7 @@ use crate::{
     tray::{self, Tray},
 };
 use anyhow::Context as _;
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wavekeys_core::Config;
@@ -49,7 +49,7 @@ pub fn run() -> anyhow::Result<()> {
     hook::install(backend.keys.clone(), backend.key_gate.clone())?;
     let _foreground = focus::watch(backend.foreground)?;
 
-    let overlay = Rc::new(RefCell::new(Overlay::new(theme::accent_for_dark_mode())?));
+    let overlay = Overlay::new(theme::accent_for_dark_mode(), backend.actions.clone())?;
     let settings = Settings::new(backend.config, Rc::clone(&overlay))?;
     let tray = Rc::new(Tray::create(commands_tx)?);
 

@@ -309,7 +309,7 @@ impl Settings {
 
     fn closed(&self) {
         self.visible.set(false);
-        self.overlay.borrow().hide();
+        self.overlay.borrow_mut().hide();
         if self.save_timer.running() {
             self.save_timer.stop();
             save(&self.config_tx.borrow());

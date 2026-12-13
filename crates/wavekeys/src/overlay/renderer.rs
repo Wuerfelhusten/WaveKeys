@@ -1,11 +1,16 @@
 // Copyright (c) Modding Forge
 
-//! Draws the overlay with Windows.UI.Composition: the blurred desktop
-//! wallpaper with the Mica tint, like the Windows 11 volume flyout, and the
-//! content drawn with Direct2D on top. Unlike the DWM system backdrop, the
-//! wallpaper brush does not fall back to a flat color for windows that are
-//! never activated. Colors and shapes follow the flyout's dark theme (the
-//! `WinUI` slider).
+//! Draws the overlay like the Windows 11 volume flyout with
+//! Windows.UI.Composition:
+//!
+//! - a soft drop shadow (Direct2D shadow effect) in the transparent margin,
+//! - the card: blurred desktop wallpaper with the Mica tint, rounded through an
+//!   rounded clip (the hairline border covers its edge); unlike the DWM backdrop this also works for a window
+//!   that is never activated,
+//! - the content (icon, slider, level) drawn with Direct2D on top.
+//!
+//! Showing and hiding fly the whole tree up and down while fading, on the
+//! compositor thread, without waking this process.
 
 use super::layout::{Layout, Point, Rect};
 use crate::platform::{theme::Rgb, wide};
@@ -13,28 +18,34 @@ use base64::Engine as _;
 use std::{
     cell::OnceCell,
     hash::{DefaultHasher, Hash, Hasher},
+    time::Duration,
 };
 use wavekeys_core::{Feedback, Icon};
 use windows::{
-    Foundation::Size,
+    Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
     System::DispatcherQueueController,
     UI::{
         Color,
         Composition::{
-            CompositionBrush, CompositionDrawingSurface, CompositionGraphicsDevice, Compositor,
-            ContainerVisual, Desktop::DesktopWindowTarget,
+            CompositionBrush, CompositionDrawingSurface, CompositionEasingFunction,
+            CompositionGraphicsDevice, CompositionRoundedRectangleGeometry,
+            CompositionSurfaceBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget,
         },
     },
     Win32::{
         Foundation::{HMODULE, HWND, POINT},
         Graphics::{
             Direct2D::{
-                Common::{D2D_RECT_F, D2D1_COLOR_F},
+                CLSID_D2D1Shadow,
+                Common::{D2D_RECT_F, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER},
                 D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
                 D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-                ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+                D2D1_INTERPOLATION_MODE_LINEAR, D2D1_PROPERTY_TYPE_FLOAT,
+                D2D1_PROPERTY_TYPE_VECTOR4, D2D1_ROUNDED_RECT,
+                D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, D2D1_SHADOW_PROP_COLOR,
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1,
+                ID2D1DeviceContext, ID2D1Factory1, ID2D1Image, ID2D1SolidColorBrush,
             },
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
             Direct3D11::{
@@ -69,9 +80,9 @@ use windows::{
             },
         },
     },
-    core::{Interface, PCWSTR, Result, w},
+    core::{HSTRING, Interface, PCWSTR, Result, w},
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Vector2, Vector3};
 
 /// Text font of the Windows shell.
 const SYSTEM_FONT_FAMILY: &str = "Segoe UI Variable Text";
@@ -84,6 +95,8 @@ const GLYPH_VOLUME: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}']
 const TEXT: D2D1_COLOR_F = color(255, 255, 255, 1.0);
 /// `ControlStrongFillColorDefault`: the empty part of the rail.
 const RAIL: D2D1_COLOR_F = color(255, 255, 255, 0.545);
+/// The dark hairline around the flyout.
+const BORDER: D2D1_COLOR_F = color(0, 0, 0, 0.25);
 /// Dark Mica tint over the blurred wallpaper; the opacity was fitted to
 /// screenshots of the Windows flyout.
 const MICA_TINT: Color = Color {
@@ -99,6 +112,18 @@ const MICA_FALLBACK: Color = Color {
     G: 32,
     B: 32,
 };
+
+// Shadow, in logical pixels, fitted to the flyout: faint, slightly below.
+const SHADOW_BLUR: f32 = 4.0;
+const SHADOW_OFFSET: f32 = 3.0;
+const SHADOW_OPACITY: f32 = 0.3;
+
+// Fly animation: a short rise with deceleration, a faster fall with acceleration.
+const FLY_DISTANCE: f32 = 16.0;
+const FLY_IN: Duration = Duration::from_millis(250);
+const FLY_OUT: Duration = Duration::from_millis(150);
+/// Duration of the hide animation; hide the window afterwards.
+pub const HIDE_DURATION: Duration = FLY_OUT;
 
 thread_local! {
     /// Windows.UI.Composition needs a dispatcher queue on the UI thread; one
@@ -118,22 +143,27 @@ pub struct Scene<'a> {
     pub accent: Rgb,
 }
 
-struct Surface {
-    handle: CompositionDrawingSurface,
-    width: u32,
-    height: u32,
+/// One drawing surface and the brush showing it.
+struct Layer {
+    brush: CompositionSurfaceBrush,
+    surface: Option<(CompositionDrawingSurface, u32, u32)>,
 }
 
 /// Composition and Direct2D resources bound to the overlay window.
 pub struct Renderer {
     /// Creates device resources; drawing uses the context of each surface draw.
     context: ID2D1DeviceContext,
+    compositor: Compositor,
     _target: DesktopWindowTarget,
     root: ContainerVisual,
-    content: windows::UI::Composition::CompositionSurfaceBrush,
-    _compositor: Compositor,
+    card: ContainerVisual,
     graphics: CompositionGraphicsDevice,
-    surface: Option<Surface>,
+    shadow: Layer,
+    /// Rounded outline of the card, used as its clip.
+    outline: CompositionRoundedRectangleGeometry,
+    content: Layer,
+    /// Card geometry the shadow was drawn for.
+    shape: Option<(Rect, f32, u32)>,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
     icon_font: &'static str,
@@ -162,42 +192,56 @@ impl Renderer {
                 .cast::<ICompositorInterop>()?
                 .CreateGraphicsDevice(&device)?;
 
+            let full = Vector2 { x: 1.0, y: 1.0 };
             let root = compositor.CreateContainerVisual()?;
             target.SetRoot(&root)?;
-            let children = root.Children()?;
-            let full = Vector2 { x: 1.0, y: 1.0 };
-            for brush in [
+            let layers = root.Children()?;
+
+            let shadow = compositor.CreateSurfaceBrush()?;
+            let shadow_visual = compositor.CreateSpriteVisual()?;
+            shadow_visual.SetRelativeSizeAdjustment(full)?;
+            shadow_visual.SetBrush(&shadow)?;
+            layers.InsertAtTop(&shadow_visual)?;
+
+            // Card: wallpaper and tint, clipped to the rounded card.
+            let card = compositor.CreateContainerVisual()?;
+            layers.InsertAtTop(&card)?;
+            let outline = compositor.CreateRoundedRectangleGeometry()?;
+            card.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
+            let wallpaper: CompositionBrush =
                 match compositor.TryCreateBlurredWallpaperBackdropBrush() {
-                    Ok(wallpaper) => wallpaper.cast::<CompositionBrush>()?,
+                    Ok(wallpaper) => wallpaper.cast()?,
                     Err(_) => compositor
                         .CreateColorBrushWithColor(MICA_FALLBACK)?
-                        .cast::<CompositionBrush>()?,
-                },
-                compositor
-                    .CreateColorBrushWithColor(MICA_TINT)?
-                    .cast::<CompositionBrush>()?,
-            ] {
-                let layer = compositor.CreateSpriteVisual()?;
-                layer.SetRelativeSizeAdjustment(full)?;
-                layer.SetBrush(&brush)?;
-                children.InsertAtTop(&layer)?;
+                        .cast()?,
+                };
+            let tint: CompositionBrush = compositor.CreateColorBrushWithColor(MICA_TINT)?.cast()?;
+            for source in [wallpaper, tint] {
+                let visual = compositor.CreateSpriteVisual()?;
+                visual.SetRelativeSizeAdjustment(full)?;
+                visual.SetBrush(&source)?;
+                card.Children()?.InsertAtTop(&visual)?;
             }
+
             let content_brush = compositor.CreateSurfaceBrush()?;
-            let layer = compositor.CreateSpriteVisual()?;
-            layer.SetRelativeSizeAdjustment(full)?;
-            layer.SetBrush(&content_brush)?;
-            children.InsertAtTop(&layer)?;
+            let content_visual = compositor.CreateSpriteVisual()?;
+            content_visual.SetRelativeSizeAdjustment(full)?;
+            content_visual.SetBrush(&content_brush)?;
+            layers.InsertAtTop(&content_visual)?;
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let icon_font = installed_icon_font(&dwrite);
             Ok(Self {
                 context,
+                compositor,
                 _target: target,
                 root,
-                content: content_brush,
-                _compositor: compositor,
+                card,
                 graphics,
-                surface: None,
+                shadow: Layer::new(shadow),
+                outline,
+                content: Layer::new(content_brush),
+                shape: None,
                 dwrite,
                 wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
                 icon_font,
@@ -207,13 +251,147 @@ impl Renderer {
     }
 
     /// Draws `scene`; the compositor shows it with its next frame.
-    pub fn draw(&mut self, scene: &Scene<'_>) -> Result<()> {
-        let (width, height) = (scene.layout.width as u32, scene.layout.height as u32);
-        self.root.SetSize(Vector2 {
-            x: width as f32,
-            y: height as f32,
+    pub fn draw(&mut self, scene: &Scene<'_>, dpi: u32) -> Result<()> {
+        let layout = scene.layout;
+        let size = |width: f32, height: f32| Vector2 {
+            x: width,
+            y: height,
+        };
+        self.root.SetSize(size(layout.width, layout.height))?;
+        let card = layout.card;
+        self.card.SetOffset(Vector3 {
+            x: card.left,
+            y: card.top,
+            z: 0.0,
         })?;
-        let surface = self.surface_of(width, height)?;
+        self.card.SetSize(size(card.width(), card.height()))?;
+
+        let shape = (card, layout.corner_radius, dpi);
+        if self.shape != Some(shape) {
+            let scale = dpi as f32 / 96.0;
+            let window = (layout.width as u32, layout.height as u32);
+            self.draw_layer(Which::Shadow, window, |renderer, origin| {
+                renderer.paint_shadow(card.offset(origin), layout.corner_radius, scale)
+            })?;
+            self.outline.SetSize(size(card.width(), card.height()))?;
+            let radius = layout.corner_radius;
+            self.outline.SetCornerRadius(Vector2 {
+                x: radius,
+                y: radius,
+            })?;
+            self.shape = Some(shape);
+        }
+        self.draw_layer(
+            Which::Content,
+            (layout.width as u32, layout.height as u32),
+            |renderer, origin| renderer.paint(scene, origin),
+        )
+    }
+
+    /// Fades in while rising from slightly below.
+    pub fn fly_in(&self, scale: f32) -> Result<()> {
+        self.animate(
+            FLY_DISTANCE * scale,
+            0.0,
+            0.0,
+            1.0,
+            FLY_IN,
+            (0.1, 0.9, 0.2, 1.0),
+        )
+    }
+
+    /// Fades out while sinking; hide the window after [`HIDE_DURATION`].
+    pub fn fly_out(&self, scale: f32) -> Result<()> {
+        self.animate(
+            0.0,
+            FLY_DISTANCE * scale,
+            1.0,
+            0.0,
+            FLY_OUT,
+            (0.7, 0.0, 1.0, 0.5),
+        )
+    }
+
+    /// Shows the content at rest, without animation (preview).
+    pub fn settle(&self) -> Result<()> {
+        self.root.StopAnimation(&HSTRING::from("Offset"))?;
+        self.root.StopAnimation(&HSTRING::from("Opacity"))?;
+        self.root.SetOffset(Vector3::zero())?;
+        self.root.SetOpacity(1.0)
+    }
+
+    fn animate(
+        &self,
+        from_y: f32,
+        to_y: f32,
+        from_opacity: f32,
+        to_opacity: f32,
+        duration: Duration,
+        (x1, y1, x2, y2): (f32, f32, f32, f32),
+    ) -> Result<()> {
+        let easing: CompositionEasingFunction = self
+            .compositor
+            .CreateCubicBezierEasingFunction(Vector2 { x: x1, y: y1 }, Vector2 { x: x2, y: y2 })?
+            .cast()?;
+        let span = TimeSpan {
+            duration: (duration.as_nanos() / 100) as i64,
+        };
+        let offset = self.compositor.CreateVector3KeyFrameAnimation()?;
+        offset.InsertKeyFrame(
+            0.0,
+            Vector3 {
+                x: 0.0,
+                y: from_y,
+                z: 0.0,
+            },
+        )?;
+        offset.InsertKeyFrameWithEasingFunction(
+            1.0,
+            Vector3 {
+                x: 0.0,
+                y: to_y,
+                z: 0.0,
+            },
+            &easing,
+        )?;
+        offset.SetDuration(span)?;
+        let opacity = self.compositor.CreateScalarKeyFrameAnimation()?;
+        opacity.InsertKeyFrame(0.0, from_opacity)?;
+        opacity.InsertKeyFrameWithEasingFunction(1.0, to_opacity, &easing)?;
+        opacity.SetDuration(span)?;
+        self.root
+            .StartAnimation(&HSTRING::from("Offset"), &offset)?;
+        self.root
+            .StartAnimation(&HSTRING::from("Opacity"), &opacity)
+    }
+
+    /// Draws one layer's surface (resized as needed) with `paint`.
+    fn draw_layer(
+        &mut self,
+        which: Which,
+        (width, height): (u32, u32),
+        paint: impl FnOnce(&mut Self, Point) -> Result<()>,
+    ) -> Result<()> {
+        let layer = match which {
+            Which::Shadow => &mut self.shadow,
+            Which::Content => &mut self.content,
+        };
+        let surface = match &layer.surface {
+            Some((surface, w, h)) if (*w, *h) == (width, height) => surface.clone(),
+            _ => {
+                let surface = self.graphics.CreateDrawingSurface(
+                    Size {
+                        Width: width as f32,
+                        Height: height as f32,
+                    },
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectXAlphaMode::Premultiplied,
+                )?;
+                layer.brush.SetSurface(&surface)?;
+                layer.surface = Some((surface.clone(), width, height));
+                surface
+            }
+        };
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = POINT::default();
         // SAFETY: the surface belongs to our graphics device; BeginDraw returns
@@ -225,35 +403,57 @@ impl Renderer {
             let transparent = color(0, 0, 0, 0.0);
             drawing.Clear(Some(&raw const transparent));
             let resources = std::mem::replace(&mut self.context, drawing);
-            let painted = self.paint(scene, Point::new(offset.x as f32, offset.y as f32));
+            let painted = paint(self, Point::new(offset.x as f32, offset.y as f32));
             self.context = resources;
             interop.EndDraw()?;
             painted
         }
     }
 
-    fn surface_of(&mut self, width: u32, height: u32) -> Result<CompositionDrawingSurface> {
-        if let Some(current) = &self.surface
-            && current.width == width
-            && current.height == height
-        {
-            return Ok(current.handle.clone());
+    /// Soft shadow of the card: the card shape, blurred and shifted down.
+    fn paint_shadow(&mut self, card: Rect, radius: f32, scale: f32) -> Result<()> {
+        // SAFETY: the shape is recorded into a command list (switching the
+        // target of the active context and back), then drawn through the
+        // shadow effect.
+        unsafe {
+            let target = self.context.GetTarget()?;
+            let shape = self.context.CreateCommandList()?;
+            self.context.SetTarget(&shape);
+            let opaque = self.brush(color(0, 0, 0, 1.0))?;
+            self.context
+                .FillRoundedRectangle(&rounded(card, radius), &opaque);
+            self.context.SetTarget(&target);
+            shape.Close()?;
+
+            let effect = self.context.CreateEffect(&CLSID_D2D1Shadow)?;
+            effect.SetInput(0, &shape.cast::<ID2D1Image>()?, true);
+            effect.SetValue(
+                D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &(SHADOW_BLUR * scale).to_le_bytes(),
+            )?;
+            let shadow_color: Vec<u8> = [0.0f32, 0.0, 0.0, SHADOW_OPACITY]
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            effect.SetValue(
+                D2D1_SHADOW_PROP_COLOR.0 as u32,
+                D2D1_PROPERTY_TYPE_VECTOR4,
+                &shadow_color,
+            )?;
+            let offset = Vector2 {
+                x: 0.0,
+                y: (SHADOW_OFFSET * scale).round(),
+            };
+            self.context.DrawImage(
+                &effect.GetOutput()?,
+                Some(&raw const offset),
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
         }
-        let surface = self.graphics.CreateDrawingSurface(
-            Size {
-                Width: width as f32,
-                Height: height as f32,
-            },
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            DirectXAlphaMode::Premultiplied,
-        )?;
-        self.content.SetSurface(&surface)?;
-        self.surface = Some(Surface {
-            handle: surface.clone(),
-            width,
-            height,
-        });
-        Ok(surface)
+        Ok(())
     }
 
     fn paint(&mut self, scene: &Scene<'_>, origin: Point) -> Result<()> {
@@ -263,6 +463,24 @@ impl Renderer {
         let Rgb(r, g, b) = scene.accent;
         let accent = self.brush(color(r, g, b, 1.0))?;
         let family = scene.font.unwrap_or(SYSTEM_FONT_FAMILY);
+
+        // Hairline border just inside the card edge.
+        let card = layout.card.offset(origin);
+        let edge = Rect {
+            left: card.left + 0.5,
+            top: card.top + 0.5,
+            right: card.right - 0.5,
+            bottom: card.bottom - 0.5,
+        };
+        // SAFETY: drawing call on an active BeginDraw.
+        unsafe {
+            self.context.DrawRoundedRectangle(
+                &rounded(edge, layout.corner_radius - 0.5),
+                &self.brush(BORDER)?,
+                1.0,
+                None,
+            );
+        }
 
         // Icon: the app icon only in the detailed style with a name, like the
         // per-app entries of the Windows volume mixer; otherwise the speaker.
@@ -574,5 +792,20 @@ mod tests {
         assert_eq!(speaker_glyph(50.0, false), GLYPH_VOLUME[2]);
         assert_eq!(speaker_glyph(100.0, false), GLYPH_VOLUME[3]);
         assert_eq!(speaker_glyph(100.0, true), GLYPH_MUTE);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Which {
+    Shadow,
+    Content,
+}
+
+impl Layer {
+    fn new(brush: CompositionSurfaceBrush) -> Self {
+        Self {
+            brush,
+            surface: None,
+        }
     }
 }

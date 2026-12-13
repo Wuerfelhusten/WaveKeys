@@ -1,12 +1,16 @@
 // Copyright (c) Modding Forge
 
-//! Compiles the Slint UI and renders the application icon from its SVG:
-//! a multi-size `.ico` embedded as Windows resource and RGBA pixels for the tray.
+//! Compiles the Slint UI and renders the application icon: a multi-size `.ico`
+//! embedded as Windows resource and RGBA pixels for the tray. Small sizes use
+//! the simplified design, which stays legible at 16 px.
 
 use resvg::{tiny_skia::Pixmap, usvg};
 use std::{env, fs, path::PathBuf};
 
-const ICON_SVG: &str = "assets/waveinput.svg";
+const ICON_SVG: &str = "assets/wavekeys.svg";
+/// Simplified design for 32 px and below, including the tray.
+const SMALL_ICON_SVG: &str = "assets/wavekeys-small.svg";
+const SMALL_MAX: u32 = 32;
 const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 /// Size of the tray icon pixels (`tray-icon.rgba`).
 const TRAY_SIZE: u32 = 64;
@@ -19,20 +23,23 @@ fn main() {
     .expect("compile Slint UI");
 
     println!("cargo:rerun-if-changed={ICON_SVG}");
+    println!("cargo:rerun-if-changed={SMALL_ICON_SVG}");
     println!("cargo:rerun-if-changed=wavekeys.manifest");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set"));
-    let svg = fs::read(ICON_SVG).expect("read icon SVG");
-    let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
-        .expect("parse icon SVG");
+    let large = parse(ICON_SVG);
+    let small = parse(SMALL_ICON_SVG);
 
     let ico: Vec<_> = ICO_SIZES
         .iter()
-        .map(|&size| (size, render(&tree, size).encode_png().expect("encode PNG")))
+        .map(|&size| {
+            let tree = if size <= SMALL_MAX { &small } else { &large };
+            (size, render(tree, size).encode_png().expect("encode PNG"))
+        })
         .collect();
     let ico_path = out_dir.join("wavekeys.ico");
     fs::write(&ico_path, encode_ico(&ico)).expect("write ICO");
 
-    let tray = render(&tree, TRAY_SIZE);
+    let tray = render(&small, TRAY_SIZE);
     fs::write(out_dir.join("tray-icon.rgba"), unpremultiply(tray.data())).expect("write tray icon");
 
     if env::var("CARGO_CFG_WINDOWS").is_ok() {
@@ -42,6 +49,12 @@ fn main() {
             .set_manifest_file("wavekeys.manifest");
         resource.compile().expect("embed Windows resources");
     }
+}
+
+fn parse(path: &str) -> usvg::Tree {
+    let svg = fs::read(path).expect("read icon SVG");
+    usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .expect("parse icon SVG")
 }
 
 /// Renders the icon at `size`×`size` pixels (premultiplied RGBA).

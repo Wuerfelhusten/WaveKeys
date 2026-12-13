@@ -5,13 +5,15 @@
 use crate::{Icon, Resolved, Target};
 
 /// What the user asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     /// Net number of volume steps: positive is up, negative is down. Several
     /// queued key presses are combined into one action.
     Step(i32),
     /// Toggle mute.
     ToggleMute,
+    /// Set the level directly, `0.0..=1.0`, e.g. by dragging the overlay slider.
+    Set(f32),
 }
 
 /// New state for the target.
@@ -40,7 +42,8 @@ pub struct Feedback {
 
 impl Action {
     /// Computes the new state: steps change the level by `step_percent` each,
-    /// clamped to 0–100 %, and keep the mute state; mute toggles it.
+    /// clamped to 0–100 %, and keep the mute state; mute toggles it; set
+    /// replaces the level.
     #[must_use]
     pub fn plan(self, step_percent: f32, resolved: &Resolved) -> Change {
         let (level, muted) = match self {
@@ -49,6 +52,7 @@ impl Action {
                 resolved.muted,
             ),
             Self::ToggleMute => (resolved.level, !resolved.muted),
+            Self::Set(level) => (level.clamp(0.0, 1.0), resolved.muted),
         };
         Change {
             target: resolved.target.clone(),
@@ -104,6 +108,13 @@ mod tests {
         assert!(change.muted);
         assert_eq!(change.level, 0.2);
         assert!(!Action::ToggleMute.plan(3.0, &target(0.2, true)).muted);
+    }
+
+    #[test]
+    fn set_replaces_the_level_within_range() {
+        assert_eq!(Action::Set(0.42).plan(3.0, &target(0.9, true)).level, 0.42);
+        assert!(Action::Set(0.42).plan(3.0, &target(0.9, true)).muted);
+        assert_eq!(Action::Set(1.5).plan(3.0, &target(0.9, false)).level, 1.0);
     }
 
     #[test]

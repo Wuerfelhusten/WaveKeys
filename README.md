@@ -1,7 +1,7 @@
 # WaveKeys
 
 <p>
-  <img src="crates/wavekeys/assets/waveinput.svg" alt="WaveKeys logo" width="96">
+  <img src="crates/wavekeys/assets/wavekeys.svg" alt="WaveKeys logo" width="96">
 </p>
 
 WaveKeys is a lightweight Windows tray app that routes the media volume keys to

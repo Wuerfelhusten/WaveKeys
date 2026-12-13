@@ -19,6 +19,11 @@ const VALUE_RIGHT: f32 = 179.0;
 const VALUE_WIDTH: f32 = 22.0;
 const VALUE_FONT: f32 = 14.0;
 const GAP: f32 = 4.0;
+const CORNER_RADIUS: f32 = 8.0;
+/// Transparent space around the card for the shadow and the fly animation.
+const MARGIN: f32 = 24.0;
+/// Extra hit area around the rail, so it is easy to grab.
+const RAIL_GRAB: f32 = 8.0;
 
 /// A point in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +82,10 @@ impl Rect {
         }
     }
 
+    pub fn contains(&self, point: Point) -> bool {
+        (self.left..self.right).contains(&point.x) && (self.top..self.bottom).contains(&point.y)
+    }
+
     fn scaled(self, factor: f32) -> Self {
         Self {
             left: self.left * factor,
@@ -87,11 +96,23 @@ impl Rect {
     }
 }
 
-/// Overlay geometry in physical pixels for one configuration and DPI.
+/// Overlay geometry in physical pixels for one configuration and DPI. All
+/// rectangles are relative to the window, which surrounds the card with a
+/// transparent margin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
+    /// Window size.
     pub width: f32,
     pub height: f32,
+    /// Transparent margin around the card.
+    pub margin: f32,
+    /// The visible flyout.
+    pub card: Rect,
+    pub corner_radius: f32,
+    /// Clicking here toggles mute.
+    pub icon_hit: Rect,
+    /// Pressing and dragging here sets the level.
+    pub rail_hit: Rect,
     /// Box for the speaker glyph or app icon.
     pub icon: Rect,
     /// Name text box, if names are shown.
@@ -119,27 +140,54 @@ impl Layout {
             right: value_left - GAP,
             bottom: row + RAIL_HEIGHT / 2.0,
         };
+        let margin = (MARGIN * pixels).round();
+        let card_width = (WIDTH * pixels).round();
+        let card_height = (height * pixels).round();
+        let shift = Point::new(margin, margin);
+        let place = |rect: Rect| rect.scaled(pixels).offset(shift);
         Self {
-            width: (WIDTH * pixels).round(),
-            height: (height * pixels).round(),
-            icon: Rect::centered(Point::new(ICON_CENTER, row), icon_size, icon_size).scaled(pixels),
+            width: card_width + 2.0 * margin,
+            height: card_height + 2.0 * margin,
+            margin,
+            card: Rect {
+                left: margin,
+                top: margin,
+                right: margin + card_width,
+                bottom: margin + card_height,
+            },
+            corner_radius: CORNER_RADIUS * pixels,
+            icon_hit: place(Rect {
+                left: 0.0,
+                top: row - ROW_HEIGHT / 2.0,
+                right: rail.left - RAIL_GRAB,
+                bottom: row + ROW_HEIGHT / 2.0,
+            }),
+            rail_hit: place(Rect {
+                left: rail.left - RAIL_GRAB,
+                top: row - ROW_HEIGHT / 2.0,
+                right: rail.right + RAIL_GRAB,
+                bottom: row + ROW_HEIGHT / 2.0,
+            }),
+            icon: place(Rect::centered(
+                Point::new(ICON_CENTER, row),
+                icon_size,
+                icon_size,
+            )),
             name: config.show_name.then(|| {
-                Rect {
+                place(Rect {
                     left: NAME_LEFT,
                     top: 6.0,
                     right: WIDTH - NAME_LEFT,
                     bottom: 6.0 + NAME_HEIGHT + 4.0,
-                }
-                .scaled(pixels)
+                })
             }),
-            rail: rail.scaled(pixels),
-            value: Rect {
+            rail: place(rail),
+            value: place(Rect {
                 left: value_left - GAP,
                 top: row - ROW_HEIGHT / 2.0,
                 right: VALUE_RIGHT,
                 bottom: row + ROW_HEIGHT / 2.0,
-            }
-            .scaled(pixels),
+            }),
             icon_font_size: icon_size * pixels,
             value_font_size: VALUE_FONT * config.text_scale * pixels,
             name_font_size: NAME_FONT * config.text_scale * pixels,
@@ -154,18 +202,30 @@ mod tests {
     #[test]
     fn default_layout_matches_the_windows_flyout() {
         let layout = Layout::new(&OverlayConfig::default(), 96);
-        assert_eq!((layout.width, layout.height), (194.0, 48.0));
+        let card = layout.card;
+        assert_eq!((card.width(), card.height()), (194.0, 48.0));
+        assert_eq!((layout.width, layout.height), (242.0, 96.0));
         assert_eq!(layout.name, None);
-        assert_eq!((layout.rail.left, layout.rail.right), (43.0, 153.0));
-        assert_eq!((layout.rail.top, layout.rail.bottom), (22.0, 26.0));
-        assert_eq!(layout.icon.center(), Point::new(21.0, 24.0));
+        assert_eq!(
+            (layout.rail.left - card.left, layout.rail.right - card.left),
+            (43.0, 153.0)
+        );
+        assert_eq!(
+            (layout.rail.top - card.top, layout.rail.bottom - card.top),
+            (22.0, 26.0)
+        );
+        assert_eq!(
+            layout.icon.center(),
+            Point::new(card.left + 21.0, card.top + 24.0)
+        );
     }
 
     #[test]
     fn layout_follows_display_scaling() {
         let layout = Layout::new(&OverlayConfig::default(), 120);
-        assert_eq!((layout.width, layout.height), (243.0, 60.0));
+        assert_eq!((layout.card.width(), layout.card.height()), (243.0, 60.0));
         assert!((layout.value_font_size - 17.5).abs() < 1e-4);
+        assert!((layout.corner_radius - 10.0).abs() < 1e-4);
     }
 
     #[test]
@@ -175,7 +235,7 @@ mod tests {
             ..OverlayConfig::default()
         };
         let layout = Layout::new(&config, 96);
-        assert_eq!(layout.height, 68.0);
+        assert_eq!(layout.card.height(), 68.0);
         assert!(layout.name.unwrap().bottom <= layout.rail.top);
     }
 
@@ -186,7 +246,16 @@ mod tests {
             ..OverlayConfig::default()
         };
         let layout = Layout::new(&config, 96);
-        assert!(layout.rail.right < 153.0);
+        assert!(layout.rail.right - layout.card.left < 153.0);
         assert!(layout.rail.right < layout.value.right);
+    }
+
+    #[test]
+    fn icon_and_rail_hit_areas_do_not_overlap() {
+        let layout = Layout::new(&OverlayConfig::default(), 96);
+        assert!(layout.icon_hit.right <= layout.rail_hit.left);
+        assert!(layout.icon_hit.contains(layout.icon.center()));
+        assert!(layout.rail_hit.contains(layout.rail.center()));
+        assert!(layout.card.contains(layout.rail_hit.center()));
     }
 }

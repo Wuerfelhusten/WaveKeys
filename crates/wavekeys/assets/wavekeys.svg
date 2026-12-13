@@ -1,0 +1,20 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tile" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8B5CFF"/>
+      <stop offset="1" stop-color="#2E9BFF"/>
+    </linearGradient>
+    <linearGradient id="bars" x1="128" y1="80" x2="128" y2="156" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7B4DFF"/>
+      <stop offset="1" stop-color="#3D8BFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#tile)"/>
+  <rect x="52" y="60" width="152" height="144" rx="34" fill="#FFFFFF" fill-opacity="0.42"/>
+  <rect x="52" y="52" width="152" height="128" rx="34" fill="#FFFFFF"/>
+  <rect x="73" y="104" width="14" height="24" rx="7" fill="url(#bars)"/>
+  <rect x="97" y="88" width="14" height="56" rx="7" fill="url(#bars)"/>
+  <rect x="121" y="76" width="14" height="80" rx="7" fill="url(#bars)"/>
+  <rect x="145" y="88" width="14" height="56" rx="7" fill="url(#bars)"/>
+  <rect x="169" y="104" width="14" height="24" rx="7" fill="url(#bars)"/>
+</svg>
