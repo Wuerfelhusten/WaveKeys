@@ -133,14 +133,24 @@ pub fn run(after_update: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Slint on winit with the OpenGL renderer, which supports the transparent
-/// windows Mica needs. Mica is requested when a window is created, so it is in
-/// place before the window first appears instead of fading in seconds later.
+/// Slint on winit, drawn with Direct3D 12 and presented through
+/// DirectComposition like WinUI: DWM then puts Mica behind the transparent
+/// pixels on every graphics card. (OpenGL windows turn black on AMD.) Mica is
+/// requested when a window is created, so it is in place before the window
+/// first appears. The graphics device is only created with the first window.
 fn select_ui_backend() -> anyhow::Result<()> {
-    use slint::winit_030::winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    use slint::{
+        wgpu_30::{WGPUConfiguration, WGPUSettings, wgpu},
+        winit_030::winit::platform::windows::{BackdropType, WindowAttributesExtWindows},
+    };
+    let mut wgpu_settings = WGPUSettings::default();
+    wgpu_settings.backends = wgpu::Backends::DX12;
+    wgpu_settings.backend_options.dx12.presentation_system =
+        wgpu::Dx12SwapchainKind::DxgiFromVisual;
     slint::BackendSelector::new()
         .backend_name("winit".to_owned())
-        .renderer_name("femtovg".to_owned())
+        .renderer_name("femtovg-wgpu".to_owned())
+        .require_wgpu_30(WGPUConfiguration::Automatic(wgpu_settings))
         .with_winit_window_attributes_hook(|attributes| {
             if crate::ui::mica() {
                 attributes.with_system_backdrop(BackdropType::MainWindow)

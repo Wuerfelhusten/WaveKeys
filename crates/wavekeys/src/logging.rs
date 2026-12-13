@@ -8,6 +8,21 @@ use wavekeys_core::Config;
 
 const KEPT_LOG_FILES: usize = 7;
 
+/// The configured level, without the notes the graphics stack (wgpu) makes
+/// about its own setup; its errors still reach the log.
+fn file_filter(level: &str) -> EnvFilter {
+    let filter = EnvFilter::try_new(level).unwrap_or_else(|_| EnvFilter::new("info"));
+    [
+        "wgpu_core=error",
+        "wgpu_hal=error",
+        "wgpu=error",
+        "naga=error",
+    ]
+    .into_iter()
+    .filter_map(|directive| directive.parse().ok())
+    .fold(filter, EnvFilter::add_directive)
+}
+
 /// Logs to `%APPDATA%\WaveKeys\logs\wavekeys.<date>.log`, keeping a week.
 /// Writes are synchronous so nothing is lost when the process aborts.
 pub fn to_file(filter: &str) {
@@ -24,7 +39,7 @@ pub fn to_file(filter: &str) {
             .ok()
     });
     let builder = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_new(filter).unwrap_or_else(|_| EnvFilter::new("info")))
+        .with_env_filter(file_filter(filter))
         .with_ansi(false)
         .with_target(false);
     match appender {

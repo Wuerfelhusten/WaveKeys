@@ -22,45 +22,32 @@ use crate::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::ComponentHandle;
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::OnceLock;
 use tracing::info;
 use windows::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::{
-        Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
-        Gdi::{GetDC, ReleaseDC},
-        OpenGL::{DescribePixelFormat, GetPixelFormat, PIXELFORMATDESCRIPTOR},
-    },
+    Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
     UI::WindowsAndMessaging::{
         GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
     },
 };
 
-/// PCI vendor ID of AMD graphics.
-const AMD: u32 = 0x1002;
-
-/// Set once a window turned out to have no alpha channel.
-static OPAQUE_SURFACE: AtomicBool = AtomicBool::new(false);
-
-/// Whether the windows can show Mica: Windows draws it (see
-/// [`theme::mica_available`]) and the graphics driver lets transparent
-/// pixels of our OpenGL windows through. AMD drivers draw them black.
+/// Whether the windows can show Mica, which Windows draws behind their
+/// transparent pixels (see [`theme::mica_available`]). The windows are
+/// presented through DirectComposition, so this works on every graphics card.
 pub fn mica() -> bool {
-    theme::mica_available() && !OPAQUE_SURFACE.load(Ordering::Relaxed) && !amd_graphics()
+    log_graphics_adapter();
+    theme::mica_available()
 }
 
-fn amd_graphics() -> bool {
-    static IS_AMD: OnceLock<bool> = OnceLock::new();
-    *IS_AMD.get_or_init(|| {
-        let Some((name, vendor)) = primary_adapter() else {
-            return false;
-        };
-        info!(gpu = %name, vendor = format!("{vendor:#06x}"), "graphics adapter");
-        vendor == AMD
-    })
+/// Logs the graphics adapter once, to help with display problems.
+fn log_graphics_adapter() {
+    static LOGGED: OnceLock<()> = OnceLock::new();
+    LOGGED.get_or_init(|| {
+        if let Some((name, vendor)) = primary_adapter() {
+            info!(gpu = %name, vendor = format!("{vendor:#06x}"), "graphics adapter");
+        }
+    });
 }
 
 /// Name and vendor ID of the first graphics adapter, which draws the desktop.
@@ -79,27 +66,6 @@ fn primary_adapter() -> Option<(String, u32)> {
         String::from_utf16_lossy(&name[..length]),
         description.VendorId,
     ))
-}
-
-/// Whether the OpenGL pixel format of `window` has an alpha channel, which
-/// transparent pixels need; `None` before the renderer set one.
-fn has_alpha(window: HWND) -> Option<bool> {
-    // SAFETY: the device context of our own window is released below; the
-    // descriptor is a valid out parameter of the size passed.
-    unsafe {
-        let dc = GetDC(Some(window));
-        let format = GetPixelFormat(dc);
-        let mut descriptor = PIXELFORMATDESCRIPTOR::default();
-        let described = format != 0
-            && DescribePixelFormat(
-                dc,
-                format,
-                size_of::<PIXELFORMATDESCRIPTOR>() as u32,
-                Some(&raw mut descriptor),
-            ) != 0;
-        ReleaseDC(Some(window), dc);
-        described.then_some(descriptor.cAlphaBits > 0)
-    }
 }
 
 /// Applies the Windows look to a window's `Theme`: the WinUI accent color
@@ -130,9 +96,6 @@ where
     let Some(handle) = hwnd(component.window()) else {
         return;
     };
-    if has_alpha(handle) == Some(false) && !OPAQUE_SURFACE.swap(true, Ordering::Relaxed) {
-        info!("the graphics driver offers no transparent windows; using opaque backgrounds");
-    }
     style(&component.global::<Theme<'_>>());
     backdrop::apply(handle, theme::apps_use_dark_mode(), mica());
     if center {

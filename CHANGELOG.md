@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0-rc.3
+
+### Fixed
+
+- Mica in the settings and the update windows on every graphics card: they are now drawn
+  with Direct3D 12 and handed to Windows through DirectComposition, like WinUI apps.
+  OpenGL, used before, drew them black on AMD cards; rc.2 fell back to a solid background
+  there, which is no longer needed.
+
 ## 2.0.0-rc.2
 
 ### Fixed

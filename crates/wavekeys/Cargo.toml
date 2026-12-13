@@ -23,7 +23,8 @@ slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
     "accessibility",
     "backend-winit",
-    "renderer-femtovg",
+    "renderer-femtovg-wgpu",
+    "unstable-wgpu-30",
     "raw-window-handle-06",
     "unstable-winit-030",
 ] }
@@ -66,7 +67,6 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
-    "Win32_Graphics_OpenGL",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Console",
