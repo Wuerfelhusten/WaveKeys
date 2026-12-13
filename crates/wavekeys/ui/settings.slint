@@ -21,8 +21,12 @@ global Theme {
     out property <color> control: dark ? #ffffff0f : #ffffffb3;
     out property <color> control-hover: dark ? #ffffff15 : #f9f9f980;
     out property <color> control-pressed: dark ? #ffffff08 : #f9f9f94d;
-    out property <color> control-stroke: dark ? #ffffff12 : #0000000f;
-    out property <color> control-stroke-bottom: dark ? #ffffff0a : #00000029;
+    // Measured on the Windows Settings ComboBox: the edge is barely visible,
+    // slightly lighter at the top.
+    out property <color> control-stroke: dark ? #ffffff04 : #0000000f;
+    out property <color> control-stroke-top: dark ? #ffffff07 : #00000005;
+    // Drop-down chevron, measured: brighter than secondary text.
+    out property <color> chevron: dark ? #ffffffe0 : #000000b0;
     // Flyouts and list items.
     out property <color> flyout: dark ? #2c2c2c : #f9f9f9;
     out property <color> flyout-stroke: dark ? #00000033 : #0000000f;
@@ -194,18 +198,19 @@ component Dropdown inherits Rectangle {
     accessible-role: combobox;
     accessible-value: root.model[root.current-index];
 
-    // Slightly lighter bottom edge, like WinUI controls.
+    // Slightly lighter top edge, like WinUI controls.
     Rectangle {
-        y: parent.height - 1px;
+        y: 0px;
         height: 1px;
         x: Theme.control-radius;
         width: parent.width - 2 * Theme.control-radius;
-        background: Theme.control-stroke-bottom;
+        background: Theme.control-stroke-top;
     }
 
+    // Text 12 px from the left, chevron centered 20 px from the right.
     HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 12px;
+        padding-left: 12px;
+        padding-right: 14px;
         spacing: 8px;
         Text {
             horizontal-stretch: 1;
@@ -216,9 +221,10 @@ component Dropdown inherits Rectangle {
         }
         Glyph {
             width: 12px;
-            font-size: 12px;
+            // 8 x 5 px with a 1 px line, like the WinUI ComboBox glyph.
+            font-size: 10px;
             text: "\u{E70D}";
-            color: root.enabled ? Theme.secondary : Theme.disabled;
+            color: root.enabled ? Theme.chevron : Theme.disabled;
         }
     }
 
@@ -309,17 +315,74 @@ component Dropdown inherits Rectangle {
     }
 }
 
-component Link inherits Text {
+// Card with a clickable header that slides its content open and closed,
+// like the WinUI SettingsExpander.
+component Expander inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in-out property <bool> open;
+    background: Theme.card;
+    border-radius: Theme.card-radius;
+    border-width: 1px;
+    border-color: Theme.card-stroke;
+    clip: true;
+    VerticalLayout {
+        Row {
+            icon: root.icon;
+            title: root.title;
+            description: root.description;
+            enabled: root.enabled;
+            clickable: true;
+            clicked => {
+                root.open = !root.open;
+            }
+            Glyph {
+                width: 24px;
+                font-size: 12px;
+                text: "\u{E70D}";
+                color: Theme.secondary;
+                transform-rotation: root.open ? 180deg : 0deg;
+                animate transform-rotation {
+                    duration: Theme.normal;
+                    easing: ease-in-out;
+                }
+            }
+        }
+
+        Rectangle {
+            clip: true;
+            height: root.open ? body.preferred-height : 0px;
+            animate height {
+                duration: Theme.slow;
+                easing: cubic-bezier(0.0, 0.0, 0.0, 1.0);
+            }
+
+            body := VerticalLayout {
+                y: 0px;
+                height: self.preferred-height;
+                Divider { }
+                @children
+            }
+        }
+    }
+}
+
+// Clickable sub-row that opens a web page.
+component LinkRow inherits Row {
     in property <string> url;
     callback open(string);
-    font-size: 14px;
-    color: area.has-hover ? Palette.accent-background.brighter(20%) : Palette.accent-background;
-    animate color { duration: Theme.fast; }
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.open(root.url);
-        }
+    sub: true;
+    clickable: true;
+    clicked => {
+        root.open(root.url);
+    }
+    Glyph {
+        width: 24px;
+        font-size: 12px;
+        text: "\u{E8A7}";
+        color: Theme.secondary;
     }
 }
 
@@ -522,43 +585,12 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            Card {
-                Row {
-                    icon: "\u{E790}";
-                    title: "Appearance";
-                    description: "Name, size, font and display time";
-                    enabled: root.overlay-enabled;
-                    clickable: true;
-                    clicked => {
-                        root.appearance-open = !root.appearance-open;
-                    }
-                    Glyph {
-                        width: 24px;
-                        font-size: 12px;
-                        text: "\u{E70D}";
-                        color: Theme.secondary;
-                        transform-rotation: root.appearance-open ? 180deg : 0deg;
-                        animate transform-rotation {
-                            duration: Theme.normal;
-                            easing: ease-in-out;
-                        }
-                    }
-                }
-
-                // Expander body: slides open and closed.
-                Rectangle {
-                    clip: true;
-                    height: root.appearance-open ? appearance.preferred-height : 0px;
-                    animate height {
-                        duration: Theme.slow;
-                        easing: cubic-bezier(0.0, 0.0, 0.0, 1.0);
-                    }
-
-                    appearance := VerticalLayout {
-                        y: 0px;
-                        height: self.preferred-height;
-
-                        Divider { }
+            Expander {
+                icon: "\u{E790}";
+                title: "Appearance";
+                description: "Name, size, font and display time";
+                enabled: root.overlay-enabled;
+                open <=> root.appearance-open;
 
                         Row {
                             sub: true;
@@ -660,8 +692,6 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                    }
-                }
             }
 
             Rectangle {
@@ -691,43 +721,43 @@ export component SettingsWindow inherits Window {
             }
 
             Rectangle {
-                height: 24px;
+                height: 4px;
             }
 
-            GroupHeader {
-                text: "About";
-            }
+            Expander {
+                icon: "\u{E946}";
+                title: "About WaveKeys";
+                description: "Version \{root.version}";
 
-            HorizontalLayout {
-                padding-top: 8px;
-                spacing: 24px;
-                Link {
-                    text: "GitHub";
+                LinkRow {
+                    title: "GitHub";
+                    description: "Source code, releases and issues";
                     url: "https://github.com/Wuerfelhusten/WaveKeys";
                     open(url) => {
                         root.open-url(url);
                     }
                 }
-                Link {
-                    text: "Support on Ko-fi";
+
+                Divider { }
+
+                LinkRow {
+                    title: "Support on Ko-fi";
+                    description: "Buy the developer a coffee";
                     url: "https://ko-fi.com/wuerfelhusten";
                     open(url) => {
                         root.open-url(url);
                     }
                 }
-                Link {
-                    text: "Made with Slint";
+
+                Divider { }
+
+                LinkRow {
+                    title: "Made with Slint";
+                    description: "The UI toolkit behind this window";
                     url: "https://slint.dev";
                     open(url) => {
                         root.open-url(url);
                     }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: "Version \{root.version}";
-                    color: Theme.secondary;
                 }
             }
         }
