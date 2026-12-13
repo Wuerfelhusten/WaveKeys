@@ -189,7 +189,7 @@ impl Updater {
         dialog.set_has_installer(release.installer.is_some());
         self.set_stage(&dialog, Stage::Offered);
         *self.offered.borrow_mut() = Some(release);
-        show(dialog.window());
+        show(&dialog);
     }
 
     /// The update dialog, created on first use.
@@ -204,7 +204,7 @@ impl Updater {
                 return None;
             }
         };
-        dialog.global::<Theme<'_>>().set_accent(ui::accent());
+        ui::style(&dialog.global::<Theme<'_>>());
         let this = self.this.clone();
         dialog.on_download(move || upgrade(&this, Self::download));
         let this = self.this.clone();
@@ -335,7 +335,7 @@ impl Updater {
                 warn!(%error, "update failed");
                 dialog.set_error(error.into());
                 self.set_stage(&dialog, Stage::Failed);
-                show(dialog.window());
+                show(&dialog);
             }
         }
     }
@@ -388,7 +388,7 @@ impl Updater {
             }
         };
         info!(%previous, %current, "showing what's new");
-        dialog.global::<Theme<'_>>().set_accent(ui::accent());
+        ui::style(&dialog.global::<Theme<'_>>());
         dialog.set_version(current.to_string().into());
         dialog.set_lines(ModelRc::new(VecModel::from(model)));
         dialog.on_open_changelog(|| shell::open(CHANGELOG_URL));
@@ -399,7 +399,7 @@ impl Updater {
             upgrade(&this, Self::close_whats_new);
             CloseRequestResponse::HideWindow
         });
-        show(dialog.window());
+        show(&dialog);
         *self.whats_new.borrow_mut() = Some(dialog);
     }
 
@@ -484,12 +484,16 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     }
 }
 
-fn show(window: &slint::Window) {
-    if let Err(error) = window.show() {
+fn show<C>(dialog: &C)
+where
+    C: ComponentHandle,
+    for<'a> Theme<'a>: slint::Global<'a, C>,
+{
+    if let Err(error) = dialog.show() {
         warn!(%error, "could not show a dialog");
         return;
     }
-    ui::present(window, true);
+    ui::present(dialog, true);
 }
 
 fn megabytes(received: u64, total: u64) -> String {

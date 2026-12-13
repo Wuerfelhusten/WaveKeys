@@ -50,6 +50,12 @@ pub fn run(after_update: bool) -> anyhow::Result<()> {
     let config = Config::load();
     logging::to_file(config.as_ref().map_or("info", |config| &config.log_level));
     info!(version = env!("CARGO_PKG_VERSION"), "WaveKeys started");
+    info!(
+        windows_build = theme::windows_build(),
+        transparency = theme::transparency_enabled(),
+        dark = theme::apps_use_dark_mode(),
+        "display"
+    );
     let config = config.unwrap_or_else(|error| {
         warn!(%error, "using default settings");
         Config::default()
@@ -136,7 +142,11 @@ fn select_ui_backend() -> anyhow::Result<()> {
         .backend_name("winit".to_owned())
         .renderer_name("femtovg".to_owned())
         .with_winit_window_attributes_hook(|attributes| {
-            attributes.with_system_backdrop(BackdropType::MainWindow)
+            if crate::ui::mica() {
+                attributes.with_system_backdrop(BackdropType::MainWindow)
+            } else {
+                attributes
+            }
         })
         .select()
         .context("initialize the UI backend")

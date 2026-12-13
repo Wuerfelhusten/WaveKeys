@@ -528,9 +528,9 @@ export component SettingsWindow inherits Window {
     preferred-height: 720px;
     min-width: 500px;
     min-height: 400px;
-    // Transparent, so that the Mica backdrop shows through. DWM draws the
-    // solid inactive color itself; fading our own would flash light.
-    background: transparent;
+    // Transparent for Mica (DWM draws the inactive color itself; fading our
+    // own would flash light), opaque where Windows draws no Mica.
+    background: Theme.window-background;
 
     ScrollView {
         VerticalLayout {

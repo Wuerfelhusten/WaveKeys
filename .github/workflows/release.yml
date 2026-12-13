@@ -24,6 +24,10 @@ jobs:
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
+        with:
+          # Read the cache built on master; tag-scoped caches are never reused.
+          shared-key: test
+          save-if: false
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -36,7 +40,6 @@ jobs:
 
   build:
     name: Build
-    needs: test
     runs-on: windows-latest
 
     steps:
@@ -48,6 +51,9 @@ jobs:
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          save-if: false
 
       - name: Check that the tag matches the version
         shell: pwsh
@@ -100,7 +106,7 @@ jobs:
 
   release:
     name: Create GitHub release
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write

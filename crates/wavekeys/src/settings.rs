@@ -121,7 +121,7 @@ impl Settings {
             return;
         }
         let opened = !self.visible.replace(true);
-        ui::present(window.window(), opened);
+        ui::present(&window, opened);
         self.update_preview();
     }
 
@@ -130,7 +130,7 @@ impl Settings {
         let Some(window) = self.window() else { return };
         apply_accent(&window);
         if let Some(handle) = self.hwnd() {
-            backdrop::apply_mica(handle, theme::apps_use_dark_mode());
+            backdrop::apply(handle, theme::apps_use_dark_mode(), ui::mica());
         }
     }
 
@@ -404,7 +404,7 @@ impl Settings {
 
 /// Sets the WinUI accent color (`AccentFillColorDefault`) for the window.
 fn apply_accent(window: &SettingsWindow) {
-    window.global::<Theme<'_>>().set_accent(ui::accent());
+    ui::style(&window.global::<Theme<'_>>());
 }
 
 /// Runs `action` if the settings still exist; callbacks only hold weak references.

@@ -23,8 +23,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Caches made on master are the only ones tag builds can read.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -34,3 +38,24 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace --locked
+
+  release-cache:
+    name: Release build cache
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Keeps compiled release dependencies on master for the release workflow.
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Build release executable
+        run: cargo build --release --locked -p wavekeys

@@ -36,6 +36,34 @@ pub fn apps_use_dark_mode() -> bool {
         .is_none_or(|Rgb(r, g, b)| u16::from(r) + u16::from(g) + u16::from(b) > 382)
 }
 
+/// Whether Windows draws transparency effects (Settings > Personalization >
+/// Colors; energy saver turns them off too). Without them, Mica and the
+/// blurred wallpaper are not drawn.
+pub fn transparency_enabled() -> bool {
+    UISettings::new()
+        .and_then(|settings| settings.AdvancedEffectsEnabled())
+        .unwrap_or(true)
+}
+
+/// The Windows build number, e.g. 26100; 0 if unknown.
+pub fn windows_build() -> u32 {
+    windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuildNumber"))
+        .ok()
+        .and_then(|build| build.parse().ok())
+        .unwrap_or(0)
+}
+
+/// First build with the Mica system backdrop (Windows 11 22H2).
+const MICA_BUILD: u32 = 22621;
+
+/// Whether windows can show Mica now. Otherwise they need an opaque
+/// background, or their transparent parts turn black.
+pub fn mica_available() -> bool {
+    windows_build() >= MICA_BUILD && transparency_enabled()
+}
+
 fn color(kind: UIColorType) -> Option<Rgb> {
     UISettings::new()
         .and_then(|settings| settings.GetColorValue(kind))
@@ -43,30 +71,41 @@ fn color(kind: UIColorType) -> Option<Rgb> {
         .ok()
 }
 
-/// Reports changes of the accent color or the app theme while it lives.
+/// Reports changes of the accent color, the app theme or the transparency
+/// effects while it lives.
 pub struct ColorWatcher {
     settings: UISettings,
-    token: i64,
+    colors: i64,
+    effects: i64,
 }
 
 impl ColorWatcher {
     /// Calls `on_change` (on a background thread) whenever Windows colors change.
     pub fn new(on_change: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Self> {
         let settings = UISettings::new().context("create UISettings")?;
-        let token = settings
-            .ColorValuesChanged(&TypedEventHandler::<UISettings, IInspectable>::new(
-                move |_, _| {
-                    on_change();
-                    Ok(())
-                },
-            ))
+        let handler = TypedEventHandler::<UISettings, IInspectable>::new(move |_, _| {
+            on_change();
+            Ok(())
+        });
+        let colors = settings
+            .ColorValuesChanged(&handler)
             .context("subscribe to color changes")?;
-        Ok(Self { settings, token })
+        let effects = settings
+            .AdvancedEffectsEnabledChanged(&handler)
+            .context("subscribe to transparency changes")?;
+        Ok(Self {
+            settings,
+            colors,
+            effects,
+        })
     }
 }
 
 impl Drop for ColorWatcher {
     fn drop(&mut self) {
-        let _ = self.settings.RemoveColorValuesChanged(self.token);
+        let _ = self.settings.RemoveColorValuesChanged(self.colors);
+        let _ = self
+            .settings
+            .RemoveAdvancedEffectsEnabledChanged(self.effects);
     }
 }

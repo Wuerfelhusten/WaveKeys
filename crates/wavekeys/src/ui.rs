@@ -21,17 +21,93 @@ use crate::{
     platform::{backdrop, theme},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::ComponentHandle;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use tracing::info;
 use windows::Win32::{
     Foundation::{HWND, RECT},
+    Graphics::{
+        Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
+        Gdi::{GetDC, ReleaseDC},
+        OpenGL::{DescribePixelFormat, GetPixelFormat, PIXELFORMATDESCRIPTOR},
+    },
     UI::WindowsAndMessaging::{
         GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
     },
 };
 
-/// The WinUI accent color (`AccentFillColorDefault`) for the current theme.
-pub fn accent() -> slint::Color {
+/// PCI vendor ID of AMD graphics.
+const AMD: u32 = 0x1002;
+
+/// Set once a window turned out to have no alpha channel.
+static OPAQUE_SURFACE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the windows can show Mica: Windows draws it (see
+/// [`theme::mica_available`]) and the graphics driver lets transparent
+/// pixels of our OpenGL windows through. AMD drivers draw them black.
+pub fn mica() -> bool {
+    theme::mica_available() && !OPAQUE_SURFACE.load(Ordering::Relaxed) && !amd_graphics()
+}
+
+fn amd_graphics() -> bool {
+    static IS_AMD: OnceLock<bool> = OnceLock::new();
+    *IS_AMD.get_or_init(|| {
+        let Some((name, vendor)) = primary_adapter() else {
+            return false;
+        };
+        info!(gpu = %name, vendor = format!("{vendor:#06x}"), "graphics adapter");
+        vendor == AMD
+    })
+}
+
+/// Name and vendor ID of the first graphics adapter, which draws the desktop.
+fn primary_adapter() -> Option<(String, u32)> {
+    // SAFETY: plain DXGI calls; the description is a fixed-size array.
+    let description = unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        factory.EnumAdapters1(0).ok()?.GetDesc1().ok()?
+    };
+    let name = &description.Description;
+    let length = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    Some((
+        String::from_utf16_lossy(&name[..length]),
+        description.VendorId,
+    ))
+}
+
+/// Whether the OpenGL pixel format of `window` has an alpha channel, which
+/// transparent pixels need; `None` before the renderer set one.
+fn has_alpha(window: HWND) -> Option<bool> {
+    // SAFETY: the device context of our own window is released below; the
+    // descriptor is a valid out parameter of the size passed.
+    unsafe {
+        let dc = GetDC(Some(window));
+        let format = GetPixelFormat(dc);
+        let mut descriptor = PIXELFORMATDESCRIPTOR::default();
+        let described = format != 0
+            && DescribePixelFormat(
+                dc,
+                format,
+                size_of::<PIXELFORMATDESCRIPTOR>() as u32,
+                Some(&raw mut descriptor),
+            ) != 0;
+        ReleaseDC(Some(window), dc);
+        described.then_some(descriptor.cAlphaBits > 0)
+    }
+}
+
+/// Applies the Windows look to a window's `Theme`: the WinUI accent color
+/// (`AccentFillColorDefault`) and whether Mica shows behind it.
+pub fn style(theme: &Theme<'_>) {
     let theme::Rgb(r, g, b) = theme::accent();
-    slint::Color::from_rgb_u8(r, g, b)
+    theme.set_accent(slint::Color::from_rgb_u8(r, g, b));
+    theme.set_mica(mica());
 }
 
 /// The native handle of a shown window.
@@ -43,11 +119,22 @@ pub fn hwnd(window: &slint::Window) -> Option<HWND> {
     }
 }
 
-/// Finishes showing `window`: Mica in the app theme, centered on the monitor
-/// under the cursor when `center` is set, and in front of other windows.
-pub fn present(window: &slint::Window, center: bool) {
-    let Some(handle) = hwnd(window) else { return };
-    backdrop::apply_mica(handle, theme::apps_use_dark_mode());
+/// Finishes showing a window: Mica (or its opaque fallback) in the app theme,
+/// centered on the monitor under the cursor when `center` is set, and in
+/// front of other windows.
+pub fn present<C>(component: &C, center: bool)
+where
+    C: ComponentHandle,
+    for<'a> Theme<'a>: slint::Global<'a, C>,
+{
+    let Some(handle) = hwnd(component.window()) else {
+        return;
+    };
+    if has_alpha(handle) == Some(false) && !OPAQUE_SURFACE.swap(true, Ordering::Relaxed) {
+        info!("the graphics driver offers no transparent windows; using opaque backgrounds");
+    }
+    style(&component.global::<Theme<'_>>());
+    backdrop::apply(handle, theme::apps_use_dark_mode(), mica());
     if center {
         center_on_cursor_monitor(handle);
     }

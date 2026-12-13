@@ -13,7 +13,10 @@
 //! compositor thread, without waking this process.
 
 use super::layout::{Layout, Point, Rect};
-use crate::platform::{theme::Rgb, wide};
+use crate::platform::{
+    theme::{self, Rgb},
+    wide,
+};
 use base64::Engine as _;
 use std::{
     cell::OnceCell,
@@ -105,7 +108,8 @@ const MICA_TINT: Color = Color {
     G: 32,
     B: 32,
 };
-/// Mica's fallback when the wallpaper brush is unavailable (Windows 10).
+/// Mica's fallback without the wallpaper brush (Windows 10, transparency
+/// effects off).
 const MICA_FALLBACK: Color = Color {
     A: 255,
     R: 32,
@@ -208,13 +212,16 @@ impl Renderer {
             layers.InsertAtTop(&card)?;
             let outline = compositor.CreateRoundedRectangleGeometry()?;
             card.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
-            let wallpaper: CompositionBrush =
-                match compositor.TryCreateBlurredWallpaperBackdropBrush() {
-                    Ok(wallpaper) => wallpaper.cast()?,
-                    Err(_) => compositor
-                        .CreateColorBrushWithColor(MICA_FALLBACK)?
-                        .cast()?,
-                };
+            // Without transparency effects Windows draws the flyout opaque, too.
+            let blurred = theme::transparency_enabled()
+                .then(|| compositor.TryCreateBlurredWallpaperBackdropBrush().ok())
+                .flatten();
+            let wallpaper: CompositionBrush = match blurred {
+                Some(wallpaper) => wallpaper.cast()?,
+                None => compositor
+                    .CreateColorBrushWithColor(MICA_FALLBACK)?
+                    .cast()?,
+            };
             let tint: CompositionBrush = compositor.CreateColorBrushWithColor(MICA_TINT)?.cast()?;
             for source in [wallpaper, tint] {
                 let visual = compositor.CreateSpriteVisual()?;

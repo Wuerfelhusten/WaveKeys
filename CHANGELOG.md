@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0-rc.2
+
+### Fixed
+
+- The settings and the update windows were black on AMD graphics cards and wherever Windows
+  draws no Mica (transparency effects or energy saver off). They now use the solid Windows
+  11 background there, and switch when transparency effects are turned on or off.
+- Without transparency effects the volume overlay is opaque, like the Windows flyout.
+
+### Changed
+
+- The log names the Windows build, the graphics adapter and whether transparency effects
+  are on, to help with display problems.
+- Release builds reuse the compiled dependencies from the main branch and run tests and
+  build in parallel.
+
 ## 2.0.0-rc.1
 
 WaveKeys 2.0 is a rewrite. Behavior stays the same unless listed here.

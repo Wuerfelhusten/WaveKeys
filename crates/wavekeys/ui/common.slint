@@ -32,6 +32,11 @@ export global Theme {
     out property <color> warning: dark ? #433519 : #fff4ce;
     // AccentFillColorDefault; set from Windows by the app and kept current.
     in-out property <color> accent: dark ? #60cdff : #005fb8;
+    // Set by the app: whether Windows draws Mica behind the windows. Without
+    // it they use SolidBackgroundFillColorBase, or their background turns black.
+    in-out property <bool> mica: true;
+    out property <color> window-solid: dark ? #202020 : #f3f3f3;
+    out property <brush> window-background: mica ? transparent : window-solid;
     // TextOnAccentFillColorPrimary.
     out property <color> on-accent: dark ? #000000 : #ffffff;
     // ControlStrongStroke / ControlStrongFill: switch border, slider rail.
