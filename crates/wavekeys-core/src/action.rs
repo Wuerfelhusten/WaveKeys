@@ -1,6 +1,6 @@
 // Copyright (c) Modding Forge
 
-//! How a key press changes the resolved targets.
+//! How a key press changes the resolved target.
 
 use crate::{Icon, Resolved, Target};
 
@@ -14,7 +14,7 @@ pub enum Action {
     ToggleMute,
 }
 
-/// New state for one target.
+/// New state for the target.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     /// What to change.
@@ -25,7 +25,7 @@ pub struct Change {
     pub muted: bool,
 }
 
-/// What the overlay shows after a change: the first target.
+/// What the overlay shows after a change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feedback {
     /// Display name.
@@ -39,51 +39,35 @@ pub struct Feedback {
 }
 
 impl Action {
-    /// Computes the new state of every target.
-    ///
-    /// Steps change each level by `step_percent` per step, clamped to 0–100 %.
-    /// Mute applies to all targets together: if any is audible, all are muted;
-    /// only when all are muted, all are unmuted.
+    /// Computes the new state: steps change the level by `step_percent` each,
+    /// clamped to 0–100 %, and keep the mute state; mute toggles it.
     #[must_use]
-    pub fn plan(self, step_percent: f32, targets: &[Resolved]) -> Vec<Change> {
-        match self {
-            Self::Step(steps) => {
-                let delta = step_percent * steps as f32 / 100.0;
-                targets
-                    .iter()
-                    .map(|resolved| Change {
-                        target: resolved.target.clone(),
-                        level: (resolved.level + delta).clamp(0.0, 1.0),
-                        muted: resolved.muted,
-                    })
-                    .collect()
-            }
-            Self::ToggleMute => {
-                let muted = targets.iter().any(|resolved| !resolved.muted);
-                targets
-                    .iter()
-                    .map(|resolved| Change {
-                        target: resolved.target.clone(),
-                        level: resolved.level,
-                        muted,
-                    })
-                    .collect()
-            }
+    pub fn plan(self, step_percent: f32, resolved: &Resolved) -> Change {
+        let (level, muted) = match self {
+            Self::Step(steps) => (
+                (resolved.level + step_percent * steps as f32 / 100.0).clamp(0.0, 1.0),
+                resolved.muted,
+            ),
+            Self::ToggleMute => (resolved.level, !resolved.muted),
+        };
+        Change {
+            target: resolved.target.clone(),
+            level,
+            muted,
         }
     }
 }
 
 impl Feedback {
-    /// Overlay content for the first target after `changes` were applied.
+    /// Overlay content after `change` was applied to `resolved`.
     #[must_use]
-    pub fn of(targets: &[Resolved], changes: &[Change]) -> Option<Self> {
-        let (resolved, change) = targets.first().zip(changes.first())?;
-        Some(Self {
+    pub fn of(resolved: &Resolved, change: &Change) -> Self {
+        Self {
             name: resolved.name.clone(),
             icon: resolved.icon.clone(),
             percent: (change.level * 100.0).round(),
             muted: change.muted,
-        })
+        }
     }
 }
 
@@ -91,49 +75,42 @@ impl Feedback {
 mod tests {
     use super::*;
 
-    fn target(id: &str, level: f32, muted: bool) -> Resolved {
+    fn target(level: f32, muted: bool) -> Resolved {
         Resolved {
-            target: Target::Mix(id.into()),
-            name: id.into(),
-            icon: Icon::App,
+            target: Target::Mix("mix".into()),
+            name: "Mix".into(),
+            icon: Icon::Speaker,
             level,
             muted,
         }
     }
 
     #[test]
-    fn steps_change_every_target_and_clamp() {
-        let targets = [target("a", 0.5, false), target("b", 0.99, true)];
-        let changes = Action::Step(2).plan(3.0, &targets);
-        assert!((changes[0].level - 0.56).abs() < 1e-6);
-        assert_eq!(changes[1].level, 1.0);
-        assert!(changes[1].muted, "volume steps keep the mute state");
-        let changes = Action::Step(-50).plan(3.0, &targets);
-        assert_eq!(changes[0].level, 0.0);
+    fn steps_change_the_level_and_clamp() {
+        let change = Action::Step(2).plan(3.0, &target(0.5, false));
+        assert!((change.level - 0.56).abs() < 1e-6);
+        assert_eq!(Action::Step(5).plan(3.0, &target(0.99, false)).level, 1.0);
+        assert_eq!(Action::Step(-50).plan(3.0, &target(0.5, false)).level, 0.0);
     }
 
     #[test]
-    fn mute_mutes_all_when_any_is_audible() {
-        let targets = [target("a", 0.5, true), target("b", 0.5, false)];
-        let changes = Action::ToggleMute.plan(3.0, &targets);
-        assert!(changes.iter().all(|change| change.muted));
+    fn steps_keep_the_mute_state() {
+        assert!(Action::Step(1).plan(3.0, &target(0.5, true)).muted);
     }
 
     #[test]
-    fn mute_unmutes_all_when_all_are_muted() {
-        let targets = [target("a", 0.5, true), target("b", 0.2, true)];
-        let changes = Action::ToggleMute.plan(3.0, &targets);
-        assert!(changes.iter().all(|change| !change.muted));
-        assert_eq!(changes[1].level, 0.2);
+    fn mute_toggles_and_keeps_the_level() {
+        let change = Action::ToggleMute.plan(3.0, &target(0.2, false));
+        assert!(change.muted);
+        assert_eq!(change.level, 0.2);
+        assert!(!Action::ToggleMute.plan(3.0, &target(0.2, true)).muted);
     }
 
     #[test]
-    fn feedback_describes_the_first_target() {
-        let targets = [target("a", 0.5, false), target("b", 0.2, false)];
-        let changes = Action::Step(1).plan(3.0, &targets);
-        let feedback = Feedback::of(&targets, &changes).unwrap();
-        assert_eq!(feedback.name, "a");
+    fn feedback_rounds_to_whole_percent() {
+        let resolved = target(0.5, false);
+        let feedback = Feedback::of(&resolved, &Action::Step(1).plan(3.0, &resolved));
         assert_eq!(feedback.percent, 53.0);
-        assert_eq!(Feedback::of(&[], &[]), None);
+        assert_eq!(feedback.name, "Mix");
     }
 }

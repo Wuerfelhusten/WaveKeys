@@ -1,9 +1,8 @@
 // Copyright (c) Modding Forge
 
-//! Which Wave Link mixes, channels or outputs a key press changes.
+//! Which Wave Link mix, channel or output a key press changes.
 
-use crate::{Config, ControlScope, MixKind, OutputTarget};
-use tracing::warn;
+use crate::{Config, ControlScope, MixKind, OutputTarget, config::ChannelLevel};
 use wavelink::{Channel, Mix, Snapshot};
 
 /// Something whose level and mute state can be set.
@@ -11,6 +10,8 @@ use wavelink::{Channel, Mix, Snapshot};
 pub enum Target {
     /// A whole mix.
     Mix(String),
+    /// The overall level of a channel.
+    Channel(String),
     /// One channel within one mix.
     ChannelMix {
         /// Channel ID.
@@ -25,11 +26,9 @@ pub enum Target {
 /// Icon shown in the overlay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Icon {
-    /// The WaveKeys icon.
+    /// The speaker icon of the Windows volume flyout.
     #[default]
-    App,
-    /// A symbolic Wave Link icon such as `headphones` or `stream`.
-    Named(String),
+    Speaker,
     /// A base64-encoded PNG, usually an application icon.
     Png(String),
 }
@@ -52,15 +51,30 @@ pub struct Resolved {
 /// Why no target could be resolved. Key presses then go to Windows.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ResolveError {
-    /// The focused application is not routed into a Wave Link channel.
-    #[error("the focused application has no Wave Link channel")]
+    /// The foreground app is not routed into a Wave Link channel.
+    #[error("the foreground app has no Wave Link channel")]
     NoFocusedChannel,
     /// Wave Link has no mix of this kind.
     #[error("Wave Link has no {}", .0.label())]
     MixNotFound(MixKind),
-    /// None of the selected mixes or outputs exists.
-    #[error("none of the selected mixes or devices are available")]
-    NothingAvailable,
+    /// The selected mix does not exist (anymore).
+    #[error("the selected mix is not available")]
+    MixUnavailable,
+    /// Channel mode without a selected channel.
+    #[error("no channel is selected")]
+    NoChannelSelected,
+    /// The selected channel does not exist (anymore).
+    #[error("the selected channel is not available")]
+    ChannelUnavailable,
+    /// The selected channel is not routed into the selected mix.
+    #[error("the selected channel is not part of the selected mix")]
+    ChannelNotInMix,
+    /// Wave Link reports no output in use.
+    #[error("Wave Link reports no active output")]
+    NoActiveOutput,
+    /// The selected output does not exist (anymore).
+    #[error("the selected output device is not available")]
+    OutputUnavailable,
 }
 
 /// Resolves what a key press changes.
@@ -71,62 +85,66 @@ pub fn resolve(
     config: &Config,
     snapshot: &Snapshot,
     foreground_app: Option<&str>,
-) -> Result<Vec<Resolved>, ResolveError> {
+) -> Result<Resolved, ResolveError> {
     match config.control_scope {
         ControlScope::Focus => {
-            let mix = mix_of_kind(snapshot, config.target_mix)?;
+            let mix = selected_mix(config, snapshot)?;
             let channel =
                 focused_channel(snapshot, foreground_app).ok_or(ResolveError::NoFocusedChannel)?;
-            let state = channel
-                .mixes
-                .iter()
-                .find(|entry| entry.mix_id == mix.id)
-                .ok_or(ResolveError::NoFocusedChannel)?;
-            Ok(vec![Resolved {
-                target: Target::ChannelMix {
-                    channel: channel.id.clone(),
-                    mix: mix.id.clone(),
-                },
-                name: channel.name.clone(),
-                icon: channel_icon(channel),
-                level: state.level,
-                muted: state.is_muted,
-            }])
+            channel_in_mix(channel, mix).ok_or(ResolveError::NoFocusedChannel)
         }
-        ControlScope::Global if !config.has_explicit_targets() => Ok(vec![resolved_mix(
-            mix_of_kind(snapshot, config.target_mix)?,
-        )]),
-        ControlScope::Global => {
-            let mixes = config.target_mix_ids.iter().filter_map(|id| {
-                let mix = snapshot.mix(id);
-                if mix.is_none() {
-                    warn!(mix_id = %id, "selected mix is not available, skipping");
-                }
-                mix.map(resolved_mix)
-            });
-            let outputs = config.target_outputs.iter().filter_map(|selected| {
-                let Some((device, output)) =
-                    snapshot.output(&selected.device_id, &selected.output_id)
-                else {
-                    warn!(device_id = %selected.device_id, output_id = %selected.output_id,
-                        "selected output is not available, skipping");
-                    return None;
-                };
-                Some(Resolved {
-                    target: Target::Output(selected.clone()),
-                    name: device.output_label(output),
-                    icon: Icon::Named("headphones".to_owned()),
-                    level: output.level,
-                    muted: output.is_muted,
-                })
-            });
-            let resolved: Vec<_> = mixes.chain(outputs).collect();
-            if resolved.is_empty() {
-                Err(ResolveError::NothingAvailable)
-            } else {
-                Ok(resolved)
+        ControlScope::Mix => Ok(resolved_mix(selected_mix(config, snapshot)?)),
+        ControlScope::Channel => {
+            let id = config
+                .channel_id
+                .as_deref()
+                .ok_or(ResolveError::NoChannelSelected)?;
+            let channel = snapshot
+                .channel(id)
+                .ok_or(ResolveError::ChannelUnavailable)?;
+            match config.channel_level {
+                ChannelLevel::Overall => Ok(Resolved {
+                    target: Target::Channel(channel.id.clone()),
+                    name: channel.name.clone(),
+                    icon: channel_icon(channel),
+                    level: channel.level.ok_or(ResolveError::ChannelUnavailable)?,
+                    muted: channel.is_muted.unwrap_or(false),
+                }),
+                ChannelLevel::Mix => channel_in_mix(channel, selected_mix(config, snapshot)?)
+                    .ok_or(ResolveError::ChannelNotInMix),
             }
         }
+        ControlScope::Device => {
+            let selected = match &config.output {
+                Some(output) => output.clone(),
+                None => snapshot
+                    .main_output
+                    .as_ref()
+                    .map(|main| OutputTarget {
+                        device_id: main.output_device_id.clone(),
+                        output_id: main.output_id.clone(),
+                    })
+                    .ok_or(ResolveError::NoActiveOutput)?,
+            };
+            let (device, output) = snapshot
+                .output(&selected.device_id, &selected.output_id)
+                .ok_or(ResolveError::OutputUnavailable)?;
+            Ok(Resolved {
+                target: Target::Output(selected),
+                name: device.output_label(output),
+                icon: Icon::Speaker,
+                level: output.level,
+                muted: output.is_muted,
+            })
+        }
+    }
+}
+
+/// The selected mix, or the one matching the fallback kind.
+fn selected_mix<'a>(config: &Config, snapshot: &'a Snapshot) -> Result<&'a Mix, ResolveError> {
+    match &config.mix_id {
+        Some(id) => snapshot.mix(id).ok_or(ResolveError::MixUnavailable),
+        None => mix_of_kind(snapshot, config.target_mix),
     }
 }
 
@@ -135,7 +153,7 @@ pub fn mix_of_kind(snapshot: &Snapshot, kind: MixKind) -> Result<&Mix, ResolveEr
     snapshot
         .mixes
         .iter()
-        .find(|mix| mix.name.to_ascii_lowercase().contains(kind.name_hint()))
+        .find(|mix| kind.matches(&mix.name))
         .ok_or(ResolveError::MixNotFound(kind))
 }
 
@@ -173,15 +191,25 @@ pub fn normalize_app_name(name: &str) -> String {
     lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
 }
 
+fn channel_in_mix(channel: &Channel, mix: &Mix) -> Option<Resolved> {
+    let entry = channel.mixes.iter().find(|entry| entry.mix_id == mix.id)?;
+    Some(Resolved {
+        target: Target::ChannelMix {
+            channel: channel.id.clone(),
+            mix: mix.id.clone(),
+        },
+        name: channel.name.clone(),
+        icon: channel_icon(channel),
+        level: entry.level,
+        muted: entry.is_muted,
+    })
+}
+
 fn resolved_mix(mix: &Mix) -> Resolved {
     Resolved {
         target: Target::Mix(mix.id.clone()),
         name: mix.name.clone(),
-        icon: mix
-            .image
-            .as_ref()
-            .and_then(|image| image.name.clone())
-            .map_or(Icon::App, Icon::Named),
+        icon: Icon::Speaker,
         level: mix.level,
         muted: mix.is_muted,
     }
@@ -192,7 +220,7 @@ fn channel_icon(channel: &Channel) -> Icon {
         .image
         .as_ref()
         .and_then(|image| image.img_data.clone())
-        .map_or(Icon::App, Icon::Png)
+        .map_or(Icon::Speaker, Icon::Png)
 }
 
 #[cfg(test)]
@@ -203,35 +231,40 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             mixes: serde_json::from_value(json!([
-                { "id": "p", "name": "Personal Mix", "level": 0.5, "image": { "name": "headphones" } },
-                { "id": "s", "name": "Stream Mix", "level": 0.8, "isMuted": true }
+                { "id": "p", "name": "Personal Mix", "level": 0.5 },
+                { "id": "s", "name": "Stream Mix", "level": 0.8, "isMuted": true },
+                { "id": "o", "name": "OBS MC Mix", "level": 0.9 }
             ]))
             .unwrap(),
             channels: serde_json::from_value(json!([{
-                "id": "music", "name": "Music", "image": { "imgData": "iVBOR" },
+                "id": "music", "name": "Music", "level": 0.9, "isMuted": false,
+                "image": { "imgData": "iVBOR" },
                 "apps": [{ "id": "C:\\Program Files\\Spotify\\Spotify.exe", "name": "Spotify" }],
-                "mixes": [{ "mixId": "p", "level": 0.3 }, { "mixId": "s", "level": 0.6 }]
+                "mixes": [{ "id": "p", "level": 0.3 }, { "id": "s", "level": 0.6 }]
             }]))
             .unwrap(),
-            output_devices: serde_json::from_value(json!([{ "id": "xlr", "name": "Wave XLR",
-                "outputs": [{ "id": "phones", "name": "Headphones", "level": 0.7 }] }]))
+            output_devices: serde_json::from_value(json!([
+                { "id": "xlr", "name": "Wave XLR", "outputs": [{ "id": "phones", "name": "Headphones", "level": 0.7 }] },
+                { "id": "usb", "name": "Speakers", "outputs": [{ "id": "usb", "name": "Speakers", "level": 0.2 }] }
+            ]))
             .unwrap(),
+            main_output: serde_json::from_value(json!({ "outputDeviceId": "usb", "outputId": "usb" }))
+                .unwrap(),
             ..Snapshot::default()
         }
     }
 
-    fn global(mix_ids: &[&str], outputs: &[(&str, &str)]) -> Config {
+    fn config(scope: ControlScope) -> Config {
         Config {
-            control_scope: ControlScope::Global,
-            target_mix_ids: mix_ids.iter().map(ToString::to_string).collect(),
-            target_outputs: outputs
-                .iter()
-                .map(|(device, output)| OutputTarget {
-                    device_id: (*device).to_owned(),
-                    output_id: (*output).to_owned(),
-                })
-                .collect(),
+            control_scope: scope,
             ..Config::default()
+        }
+    }
+
+    fn output(device: &str, output: &str) -> OutputTarget {
+        OutputTarget {
+            device_id: device.to_owned(),
+            output_id: output.to_owned(),
         }
     }
 
@@ -243,11 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn focus_mode_targets_the_foreground_apps_channel_in_the_selected_mix() {
-        let resolved = resolve(&Config::default(), &snapshot(), Some("spotify")).unwrap();
+    fn focus_mode_targets_the_foreground_apps_channel_in_the_mix() {
+        let resolved = resolve(&config(ControlScope::Focus), &snapshot(), Some("spotify")).unwrap();
         assert_eq!(
             resolved,
-            [Resolved {
+            Resolved {
                 target: Target::ChannelMix {
                     channel: "music".into(),
                     mix: "p".into()
@@ -256,14 +289,14 @@ mod tests {
                 icon: Icon::Png("iVBOR".into()),
                 level: 0.3,
                 muted: false,
-            }]
+            }
         );
     }
 
     #[test]
     fn focus_mode_without_routed_app_has_no_target() {
         assert_eq!(
-            resolve(&Config::default(), &snapshot(), Some("notepad")),
+            resolve(&config(ControlScope::Focus), &snapshot(), Some("notepad")),
             Err(ResolveError::NoFocusedChannel)
         );
     }
@@ -272,58 +305,90 @@ mod tests {
     fn unknown_foreground_falls_back_to_wave_links_focus() {
         let mut state = snapshot();
         state.focused_channel = Some("music".into());
-        assert!(resolve(&Config::default(), &state, None).is_ok());
+        assert!(resolve(&config(ControlScope::Focus), &state, None).is_ok());
     }
 
     #[test]
-    fn global_mode_without_selection_uses_the_mix_kind() {
-        let config = Config {
-            control_scope: ControlScope::Global,
-            target_mix: MixKind::Stream,
-            ..Config::default()
+    fn mix_mode_uses_the_selected_mix_or_the_kind() {
+        let by_kind = resolve(&config(ControlScope::Mix), &snapshot(), None).unwrap();
+        assert_eq!(by_kind.target, Target::Mix("p".into()));
+        let selected = Config {
+            mix_id: Some("o".into()),
+            ..config(ControlScope::Mix)
         };
-        let resolved = resolve(&config, &snapshot(), None).unwrap();
-        assert_eq!(resolved[0].target, Target::Mix("s".into()));
-        assert!(resolved[0].muted);
+        let by_id = resolve(&selected, &snapshot(), None).unwrap();
         assert_eq!(
-            resolve(
-                &Config {
-                    target_mix: MixKind::Chat,
-                    ..config
-                },
-                &snapshot(),
-                None
-            ),
-            Err(ResolveError::MixNotFound(MixKind::Chat))
+            (by_id.target, by_id.name.as_str()),
+            (Target::Mix("o".into()), "OBS MC Mix")
+        );
+        let gone = Config {
+            mix_id: Some("gone".into()),
+            ..config(ControlScope::Mix)
+        };
+        assert_eq!(
+            resolve(&gone, &snapshot(), None),
+            Err(ResolveError::MixUnavailable)
         );
     }
 
     #[test]
-    fn global_selection_keeps_order_and_skips_missing_targets() {
-        let config = global(&["gone", "s", "p"], &[("xlr", "phones"), ("xlr", "gone")]);
-        let resolved = resolve(&config, &snapshot(), None).unwrap();
-        let targets: Vec<_> = resolved.iter().map(|r| r.target.clone()).collect();
+    fn channel_mode_changes_the_overall_level_or_one_mix() {
+        let overall = Config {
+            channel_id: Some("music".into()),
+            ..config(ControlScope::Channel)
+        };
+        let resolved = resolve(&overall, &snapshot(), None).unwrap();
         assert_eq!(
-            targets,
-            [
-                Target::Mix("s".into()),
-                Target::Mix("p".into()),
-                Target::Output(OutputTarget {
-                    device_id: "xlr".into(),
-                    output_id: "phones".into()
-                }),
-            ]
+            (resolved.target, resolved.level),
+            (Target::Channel("music".into()), 0.9)
         );
-        assert_eq!(resolved[1].icon, Icon::Named("headphones".into()));
-        assert_eq!(resolved[2].name, "Wave XLR");
+
+        let in_mix = Config {
+            channel_level: ChannelLevel::Mix,
+            mix_id: Some("s".into()),
+            ..overall.clone()
+        };
+        assert_eq!(resolve(&in_mix, &snapshot(), None).unwrap().level, 0.6);
+
+        let not_routed = Config {
+            mix_id: Some("o".into()),
+            ..in_mix
+        };
+        assert_eq!(
+            resolve(&not_routed, &snapshot(), None),
+            Err(ResolveError::ChannelNotInMix)
+        );
+        assert_eq!(
+            resolve(&config(ControlScope::Channel), &snapshot(), None),
+            Err(ResolveError::NoChannelSelected)
+        );
     }
 
     #[test]
-    fn global_selection_with_nothing_available_is_an_error() {
-        let config = global(&["gone"], &[("gone", "gone")]);
+    fn device_mode_uses_the_selected_or_the_active_output() {
+        let active = resolve(&config(ControlScope::Device), &snapshot(), None).unwrap();
         assert_eq!(
-            resolve(&config, &snapshot(), None),
-            Err(ResolveError::NothingAvailable)
+            (active.target, active.name.as_str()),
+            (Target::Output(output("usb", "usb")), "Speakers")
+        );
+        let fixed = Config {
+            output: Some(output("xlr", "phones")),
+            ..config(ControlScope::Device)
+        };
+        assert_eq!(resolve(&fixed, &snapshot(), None).unwrap().level, 0.7);
+        let gone = Config {
+            output: Some(output("xlr", "gone")),
+            ..config(ControlScope::Device)
+        };
+        assert_eq!(
+            resolve(&gone, &snapshot(), None),
+            Err(ResolveError::OutputUnavailable)
+        );
+        let mut no_main = snapshot();
+        no_main.main_output = None;
+        assert_eq!(
+            resolve(&config(ControlScope::Device), &no_main, None),
+            Err(ResolveError::NoActiveOutput)
         );
     }
 }

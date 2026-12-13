@@ -49,7 +49,7 @@ pub fn run() -> anyhow::Result<()> {
     hook::install(backend.keys.clone(), backend.key_gate.clone())?;
     let _foreground = focus::watch(backend.foreground)?;
 
-    let overlay = Rc::new(RefCell::new(Overlay::new(theme::accent())?));
+    let overlay = Rc::new(RefCell::new(Overlay::new(theme::accent_for_dark_mode())?));
     let settings = Settings::new(backend.config, Rc::clone(&overlay))?;
     let tray = Rc::new(Tray::create(commands_tx)?);
 

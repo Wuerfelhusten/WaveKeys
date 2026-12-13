@@ -1,6 +1,6 @@
 // Copyright (c) Modding Forge
 
-//! Windows accent color.
+//! Windows accent colors.
 
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 
@@ -8,12 +8,15 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
-/// Default Windows accent blue, used when the setting cannot be read.
-const FALLBACK: Rgb = Rgb(0, 120, 212);
+/// The light accent shade Windows uses for controls in dark mode
+/// (`AccentFillColorDefault`), e.g. the filled part of sliders.
+pub fn accent_for_dark_mode() -> Rgb {
+    color(UIColorType::AccentLight2).unwrap_or(Rgb(153, 235, 255))
+}
 
-/// The user's accent color.
-pub fn accent() -> Rgb {
+fn color(kind: UIColorType) -> Option<Rgb> {
     UISettings::new()
-        .and_then(|settings| settings.GetColorValue(UIColorType::Accent))
-        .map_or(FALLBACK, |color| Rgb(color.R, color.G, color.B))
+        .and_then(|settings| settings.GetColorValue(kind))
+        .map(|color| Rgb(color.R, color.G, color.B))
+        .ok()
 }

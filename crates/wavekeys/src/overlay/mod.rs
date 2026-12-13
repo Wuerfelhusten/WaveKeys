@@ -14,8 +14,8 @@ use wavekeys_core::{Feedback, Icon, OverlayConfig, config::SYSTEM_FONT};
 pub use window::Monitor;
 use window::OverlayWindow;
 
-/// Gap between the overlay and the bottom of the work area, in logical pixels.
-const TASKBAR_GAP: f32 = 20.0;
+/// Gap between the overlay and the taskbar, in logical pixels, as in Windows.
+const TASKBAR_GAP: f32 = 14.0;
 
 /// The overlay window and its renderer. Lives on the UI thread.
 pub struct Overlay {
@@ -56,7 +56,7 @@ impl Overlay {
         self.hide_timer.stop();
         let sample = Feedback {
             name: "Personal Mix".to_owned(),
-            icon: Icon::Named("headphones".to_owned()),
+            icon: Icon::Speaker,
             percent: 65.0,
             muted: false,
         };

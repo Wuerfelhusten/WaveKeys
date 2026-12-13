@@ -19,5 +19,5 @@ mod state;
 pub use client::{Client, Notification, Notifications};
 pub use endpoint::discover;
 pub use error::{Error, Result};
-pub use model::{App, Channel, ChannelMix, Image, Mix, Output, OutputDevice};
+pub use model::{App, Channel, ChannelMix, Image, MainOutput, Mix, Output, OutputDevice};
 pub use state::{Applied, Snapshot};

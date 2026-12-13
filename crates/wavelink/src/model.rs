@@ -47,6 +47,12 @@ pub struct Channel {
     /// Display name.
     #[serde(default)]
     pub name: String,
+    /// Overall channel level, applied on top of the per-mix levels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<f32>,
+    /// Overall channel mute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_muted: Option<bool>,
     /// Channel artwork.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<Image>,
@@ -124,4 +130,14 @@ impl OutputDevice {
             self.name.clone()
         }
     }
+}
+
+/// The output Wave Link currently plays the Personal Mix on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MainOutput {
+    /// Output device ID.
+    pub output_device_id: String,
+    /// Output ID within the device.
+    pub output_id: String,
 }

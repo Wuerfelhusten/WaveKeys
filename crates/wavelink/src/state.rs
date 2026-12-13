@@ -1,6 +1,9 @@
 // Copyright (c) Modding Forge
 
-use crate::{Channel, Client, Mix, Notification, Output, OutputDevice, Result};
+use crate::{
+    Channel, Client, MainOutput, Mix, Notification, Output, OutputDevice, Result,
+    client::main_output,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -14,6 +17,8 @@ pub struct Snapshot {
     pub channels: Vec<Channel>,
     /// All output devices.
     pub output_devices: Vec<OutputDevice>,
+    /// The output Wave Link currently uses.
+    pub main_output: Option<MainOutput>,
     /// Channel Wave Link last reported as focused (`focusedAppChanged`).
     pub focused_channel: Option<String>,
     /// Whether a change notification arrived on this connection. Until then
@@ -37,12 +42,13 @@ pub enum Applied {
 impl Snapshot {
     /// Fetches mixes, channels and output devices.
     pub async fn fetch(client: &Client) -> Result<Self> {
-        let (mixes, channels, output_devices) =
+        let (mixes, channels, (output_devices, main_output)) =
             tokio::try_join!(client.mixes(), client.channels(), client.output_devices())?;
         Ok(Self {
             mixes,
             channels,
             output_devices,
+            main_output,
             focused_channel: None,
             receives_updates: false,
         })
@@ -61,7 +67,12 @@ impl Snapshot {
             }
             "mixesChanged" => replace(&mut self.mixes, params, "mixes"),
             "channelsChanged" => replace(&mut self.channels, params, "channels"),
-            "outputDevicesChanged" => replace(&mut self.output_devices, params, "outputDevices"),
+            "outputDevicesChanged" => {
+                if let Some(main) = main_output(params) {
+                    self.main_output = Some(main);
+                }
+                replace(&mut self.output_devices, params, "outputDevices")
+            }
             "mixChanged" => patch(&mut self.mixes, params, |mix| &mix.id),
             "channelChanged" => patch(&mut self.channels, params, |channel| &channel.id),
             "outputDeviceChanged" => patch(&mut self.output_devices, params, |device| &device.id),
@@ -108,6 +119,18 @@ impl Snapshot {
         if let Some(mix) = self.mixes.iter_mut().find(|mix| mix.id == mix_id) {
             mix.level = level;
             mix.is_muted = muted;
+        }
+    }
+
+    /// See [`Snapshot::record_mix`].
+    pub fn record_channel(&mut self, channel_id: &str, level: f32, muted: bool) {
+        if let Some(channel) = self
+            .channels
+            .iter_mut()
+            .find(|channel| channel.id == channel_id)
+        {
+            channel.level = Some(level);
+            channel.is_muted = Some(muted);
         }
     }
 

@@ -13,7 +13,7 @@ mod ui {
     slint::include_modules!();
 }
 
-use self::ui::{SettingsWindow, TargetItem};
+use self::ui::SettingsWindow;
 use crate::{
     backend::Connection,
     overlay::{Monitor, Overlay},
@@ -31,18 +31,21 @@ use std::{
 use tokio::sync::watch;
 use tracing::warn;
 use wavekeys_core::{
-    Config, ControlScope, MixKind, OutputTarget, OverlayConfig, config::SYSTEM_FONT,
+    ChannelLevel, Config, ControlScope, OutputTarget, OverlayConfig, config::SYSTEM_FONT,
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
-    UI::WindowsAndMessaging::SetForegroundWindow,
+    UI::WindowsAndMessaging::{
+        GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+    },
 };
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SYSTEM_FONT_LABEL: &str = "Windows default";
-const MIXES: i32 = 0;
-const OUTPUTS: i32 = 1;
+const ACTIVE_OUTPUT_LABEL: &str = "Active output in Wave Link";
+const CHANNEL_VOLUME_LABEL: &str = "Channel volume (all mixes)";
+const NOTHING_LABEL: &str = "Not available";
 
 /// The settings window and the configuration it edits.
 pub struct Settings {
@@ -54,14 +57,18 @@ pub struct Settings {
     state: RefCell<State>,
 }
 
+/// Values behind the rows of the drop-down lists.
 #[derive(Default)]
 struct State {
     connection: Connection,
     /// Installed fonts, listed when the window opens for the first time.
     fonts: Option<Vec<String>>,
-    /// Targets behind the rows of the two lists, in display order.
-    mix_rows: Vec<String>,
-    output_rows: Vec<OutputTarget>,
+    mixes: Vec<Option<String>>,
+    channels: Vec<Option<String>>,
+    /// Mix of each "In <mix>" row of the channel level list (row 0 is overall).
+    channel_level_mixes: Vec<String>,
+    /// Output of each device row after "Active output".
+    outputs: Vec<OutputTarget>,
 }
 
 impl Settings {
@@ -97,18 +104,21 @@ impl Settings {
             warn!(%error, "could not show the settings window");
             return;
         }
-        self.visible.set(true);
+        let opened = !self.visible.replace(true);
         if let Some(window) = self.hwnd() {
+            if opened {
+                center_on_cursor_monitor(window);
+            }
             // SAFETY: `window` is our live settings window.
             let _ = unsafe { SetForegroundWindow(window) };
         }
         self.update_preview();
     }
 
-    /// Updates the lists of selectable mixes and outputs.
+    /// Updates the selectable mixes, channels and outputs.
     pub fn set_connection(&self, connection: Connection) {
         self.state.borrow_mut().connection = connection;
-        self.refresh_targets();
+        self.load_lists();
     }
 
     fn connect_callbacks(self: &Rc<Self>) {
@@ -117,16 +127,6 @@ impl Settings {
         let this = Rc::downgrade(self);
         self.window.on_autostart_toggled(move |enabled| {
             upgrade(&this, |settings| settings.set_autostart(enabled));
-        });
-        let this = Rc::downgrade(self);
-        self.window.on_target_toggled(move |list, row, selected| {
-            upgrade(&this, |settings| {
-                settings.toggle_target(list, row, selected);
-            });
-        });
-        let this = Rc::downgrade(self);
-        self.window.on_target_removed(move |list, row| {
-            upgrade(&this, |settings| settings.toggle_target(list, row, false));
         });
         self.window.on_open_url(|url| shell::open(&url));
         let this = Rc::downgrade(self);
@@ -140,13 +140,7 @@ impl Settings {
     fn load(&self) {
         let config = self.config_tx.borrow().clone();
         let window = &self.window;
-        window.set_scope(i32::from(config.control_scope == ControlScope::Global));
-        window.set_mix(
-            MixKind::ALL
-                .iter()
-                .position(|kind| *kind == config.target_mix)
-                .unwrap_or_default() as i32,
-        );
+        window.set_mode(index_of(&ControlScope::ALL, &config.control_scope));
         window.set_step(config.step_percent);
         let overlay = &config.overlay;
         window.set_overlay_enabled(overlay.enabled);
@@ -159,33 +153,118 @@ impl Settings {
 
         let mut state = self.state.borrow_mut();
         let fonts = state.fonts.get_or_insert_with(fonts::families);
-        let labels = std::iter::once(SYSTEM_FONT_LABEL)
-            .chain(fonts.iter().map(String::as_str))
-            .map(SharedString::from)
-            .collect::<Vec<_>>();
-        window.set_fonts(ModelRc::new(VecModel::from(labels)));
+        let labels = std::iter::once(SYSTEM_FONT_LABEL).chain(fonts.iter().map(String::as_str));
+        window.set_fonts(model(labels));
         let font = fonts
             .iter()
             .position(|family| *family == overlay.font)
             .map_or(0, |index| index + 1);
         window.set_font(font as i32);
         drop(state);
-        self.refresh_targets();
+        self.load_lists();
+    }
+
+    /// Fills the mix, channel and device lists and selects the configured entries.
+    fn load_lists(&self) {
+        let config = self.config_tx.borrow().clone();
+        let mut state = self.state.borrow_mut();
+        let connection = &state.connection;
+        let window = &self.window;
+        window.set_connected(connection.connected);
+
+        // Without a stored mix, preselect the one the fallback kind resolves to.
+        let fallback_mix = config.mix_id.clone().or_else(|| {
+            connection
+                .mixes
+                .iter()
+                .find(|(_, name)| config.target_mix.matches(name))
+                .map(|(id, _)| id.clone())
+        });
+        let (labels, mixes, selected) = rows(&connection.mixes, fallback_mix.as_ref(), "mix");
+        window.set_mixes(model(labels.iter().map(String::as_str)));
+        window.set_mix(selected);
+
+        let (labels, channels, selected) =
+            rows(&connection.channels, config.channel_id.as_ref(), "channel");
+        window.set_channels(model(labels.iter().map(String::as_str)));
+        window.set_channel(selected);
+
+        let level_labels = std::iter::once(CHANNEL_VOLUME_LABEL.to_owned())
+            .chain(
+                connection
+                    .mixes
+                    .iter()
+                    .map(|(_, name)| format!("In {name}")),
+            )
+            .collect::<Vec<_>>();
+        let channel_level_mixes: Vec<String> =
+            connection.mixes.iter().map(|(id, _)| id.clone()).collect();
+        let level = match config.channel_level {
+            ChannelLevel::Overall => 0,
+            ChannelLevel::Mix => fallback_mix
+                .as_ref()
+                .and_then(|id| channel_level_mixes.iter().position(|mix| mix == id))
+                .map_or(0, |index| index + 1),
+        };
+        window.set_channel_levels(model(level_labels.iter().map(String::as_str)));
+        window.set_channel_level(level as i32);
+
+        let mut outputs: Vec<OutputTarget> = connection
+            .outputs
+            .iter()
+            .map(|(output, _)| output.clone())
+            .collect();
+        let mut device_labels: Vec<String> = std::iter::once(ACTIVE_OUTPUT_LABEL.to_owned())
+            .chain(connection.outputs.iter().map(|(_, name)| name.clone()))
+            .collect();
+        if let Some(saved) = &config.output
+            && !outputs.contains(saved)
+        {
+            outputs.push(saved.clone());
+            device_labels.push("Saved device (unavailable)".to_owned());
+        }
+        let device = config
+            .output
+            .as_ref()
+            .and_then(|saved| outputs.iter().position(|output| output == saved))
+            .map_or(0, |index| index + 1);
+        window.set_devices(model(device_labels.iter().map(String::as_str)));
+        window.set_device(device as i32);
+
+        state.mixes = mixes;
+        state.channels = channels;
+        state.channel_level_mixes = channel_level_mixes;
+        state.outputs = outputs;
     }
 
     /// Reads the window into the settings.
     fn read(&self) {
         let window = &self.window;
+        let state = self.state.borrow();
         let mut config = self.config_tx.borrow().clone();
-        config.control_scope = if window.get_scope() == 1 {
-            ControlScope::Global
-        } else {
-            ControlScope::Focus
-        };
-        config.target_mix = usize::try_from(window.get_mix())
+        config.control_scope = usize::try_from(window.get_mode())
             .ok()
-            .and_then(|index| MixKind::ALL.get(index).copied())
+            .and_then(|index| ControlScope::ALL.get(index).copied())
             .unwrap_or_default();
+        if config.control_scope == ControlScope::Channel {
+            match usize::try_from(window.get_channel_level() - 1) {
+                Ok(index) => {
+                    config.channel_level = ChannelLevel::Mix;
+                    if let Some(mix) = state.channel_level_mixes.get(index) {
+                        config.mix_id = Some(mix.clone());
+                    }
+                }
+                Err(_) => config.channel_level = ChannelLevel::Overall,
+            }
+        } else if let Some(Some(mix)) = row(&state.mixes, window.get_mix()) {
+            config.mix_id = Some(mix.clone());
+        }
+        if let Some(Some(channel)) = row(&state.channels, window.get_channel()) {
+            config.channel_id = Some(channel.clone());
+        }
+        config.output = usize::try_from(window.get_device() - 1)
+            .ok()
+            .and_then(|index| state.outputs.get(index).cloned());
         config.step_percent = round_to(window.get_step(), 0.5);
         let overlay = &mut config.overlay;
         overlay.enabled = window.get_overlay_enabled();
@@ -196,30 +275,8 @@ impl Settings {
         overlay.hide_after_seconds = round_to(window.get_hide_after(), 0.1);
         overlay.font = usize::try_from(window.get_font() - 1)
             .ok()
-            .and_then(|index| self.state.borrow().fonts.as_ref()?.get(index).cloned())
+            .and_then(|index| state.fonts.as_ref()?.get(index).cloned())
             .unwrap_or_else(|| SYSTEM_FONT.to_owned());
-        self.commit(config);
-    }
-
-    fn toggle_target(&self, list: i32, row: i32, selected: bool) {
-        let Ok(row) = usize::try_from(row) else {
-            return;
-        };
-        let mut config = self.config_tx.borrow().clone();
-        let state = self.state.borrow();
-        match list {
-            MIXES => {
-                if let Some(id) = state.mix_rows.get(row) {
-                    set_member(&mut config.target_mix_ids, id, selected);
-                }
-            }
-            OUTPUTS => {
-                if let Some(output) = state.output_rows.get(row) {
-                    set_member(&mut config.target_outputs, output, selected);
-                }
-            }
-            _ => {}
-        }
         drop(state);
         self.commit(config);
     }
@@ -240,7 +297,6 @@ impl Settings {
             .start(TimerMode::SingleShot, SAVE_DELAY, move || {
                 save(&config_tx.borrow());
             });
-        self.refresh_targets();
         self.update_preview();
     }
 
@@ -258,30 +314,6 @@ impl Settings {
             self.save_timer.stop();
             save(&self.config_tx.borrow());
         }
-    }
-
-    /// Rebuilds both target lists from what Wave Link offers and what is selected.
-    fn refresh_targets(&self) {
-        let config = self.config_tx.borrow().clone();
-        let mut state = self.state.borrow_mut();
-        let (mixes, mix_rows) = rows(
-            &state.connection.mixes,
-            &config.target_mix_ids,
-            "Unavailable mix",
-        );
-        let (outputs, output_rows) = rows(
-            &state.connection.outputs,
-            &config.target_outputs,
-            "Unavailable device",
-        );
-        state.mix_rows = mix_rows;
-        state.output_rows = output_rows;
-        self.window.set_connected(state.connection.connected);
-        self.window
-            .set_explicit_targets(config.has_explicit_targets());
-        self.window.set_mixes(ModelRc::new(VecModel::from(mixes)));
-        self.window
-            .set_outputs(ModelRc::new(VecModel::from(outputs)));
     }
 
     fn update_preview(&self) {
@@ -315,6 +347,34 @@ impl Settings {
     }
 }
 
+/// Moves `window` to the middle of the work area of the monitor under the cursor.
+fn center_on_cursor_monitor(window: HWND) {
+    let Some(monitor) = Monitor::at_cursor() else {
+        return;
+    };
+    let mut frame = RECT::default();
+    // SAFETY: `window` is our live settings window; `frame` is a valid out parameter.
+    if unsafe { GetWindowRect(window, &raw mut frame) }.is_err() {
+        return;
+    }
+    let area = monitor.work_area;
+    let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+    let x = area.left + (area.right - area.left - width) / 2;
+    let y = area.top + ((area.bottom - area.top - height) / 2).max(0);
+    // SAFETY: moves our own window without resizing or reordering it.
+    let _ = unsafe {
+        SetWindowPos(
+            window,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
 /// Runs `action` if the settings still exist; callbacks only hold weak references.
 fn upgrade(settings: &Weak<Settings>, action: impl FnOnce(&Settings)) {
     if let Some(settings) = settings.upgrade() {
@@ -322,44 +382,47 @@ fn upgrade(settings: &Weak<Settings>, action: impl FnOnce(&Settings)) {
     }
 }
 
-/// List rows: everything Wave Link offers, then selected entries it does not
-/// report (anymore), which can be removed.
-fn rows<T: Clone + PartialEq>(
-    available: &[(T, String)],
-    selected: &[T],
-    unavailable: &str,
-) -> (Vec<TargetItem>, Vec<T>) {
-    let offered = available.iter().map(|(target, name)| {
-        let item = TargetItem {
-            label: name.into(),
-            selected: selected.contains(target),
-            available: true,
-        };
-        (item, target.clone())
-    });
-    let missing = selected
-        .iter()
-        .filter(|target| !available.iter().any(|(known, _)| known == *target))
-        .map(|target| {
-            let item = TargetItem {
-                label: unavailable.into(),
-                selected: true,
-                available: false,
-            };
-            (item, target.clone())
-        });
-    offered.chain(missing).unzip()
+/// Drop-down rows for `available` items: labels, the ID behind each row and
+/// the row of `selected`. A selected ID Wave Link does not report gets an
+/// extra row; an empty list gets a placeholder row without ID.
+fn rows(
+    available: &[(String, String)],
+    selected: Option<&String>,
+    kind: &str,
+) -> (Vec<String>, Vec<Option<String>>, i32) {
+    let mut labels: Vec<String> = available.iter().map(|(_, name)| name.clone()).collect();
+    let mut ids: Vec<Option<String>> = available.iter().map(|(id, _)| Some(id.clone())).collect();
+    if let Some(selected) = selected
+        && !available.iter().any(|(id, _)| id == selected)
+    {
+        labels.push(format!("Saved {kind} (unavailable)"));
+        ids.push(Some(selected.clone()));
+    }
+    if labels.is_empty() {
+        labels.push(NOTHING_LABEL.to_owned());
+        ids.push(None);
+    }
+    let index = selected
+        .and_then(|selected| ids.iter().position(|id| id.as_ref() == Some(selected)))
+        .unwrap_or_default();
+    (labels, ids, index as i32)
 }
 
-fn set_member<T: Clone + PartialEq>(list: &mut Vec<T>, item: &T, present: bool) {
-    let index = list.iter().position(|existing| existing == item);
-    match (present, index) {
-        (true, None) => list.push(item.clone()),
-        (false, Some(index)) => {
-            list.remove(index);
-        }
-        _ => {}
-    }
+fn row<T>(items: &[T], index: i32) -> Option<&T> {
+    items.get(usize::try_from(index).ok()?)
+}
+
+fn index_of<T: PartialEq>(items: &[T], item: &T) -> i32 {
+    items
+        .iter()
+        .position(|candidate| candidate == item)
+        .unwrap_or_default() as i32
+}
+
+fn model<'a>(labels: impl Iterator<Item = &'a str>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        labels.map(SharedString::from).collect::<Vec<_>>(),
+    ))
 }
 
 fn round_to(value: f32, step: f32) -> f32 {
@@ -376,24 +439,35 @@ fn save(config: &Config) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn rows_list_offered_targets_then_missing_selections() {
-        let available = [("a".to_owned(), "Personal".to_owned())];
-        let selected = ["gone".to_owned(), "a".to_owned()];
-        let (items, ids) = rows(&available, &selected, "Unavailable mix");
-        assert_eq!(ids, ["a", "gone"]);
-        assert!(items[0].selected && items[0].available);
-        assert_eq!(items[1].label, "Unavailable mix");
-        assert!(!items[1].available);
+    fn available() -> Vec<(String, String)> {
+        vec![
+            ("p".to_owned(), "Personal Mix".to_owned()),
+            ("s".to_owned(), "Stream Mix".to_owned()),
+        ]
     }
 
     #[test]
-    fn membership_is_toggled_without_duplicates() {
-        let mut list = vec![1, 2];
-        set_member(&mut list, &2, true);
-        set_member(&mut list, &3, true);
-        set_member(&mut list, &1, false);
-        assert_eq!(list, [2, 3]);
+    fn rows_select_the_saved_entry() {
+        let (labels, ids, index) = rows(&available(), Some(&"s".to_owned()), "mix");
+        assert_eq!(labels, ["Personal Mix", "Stream Mix"]);
+        assert_eq!(ids[1].as_deref(), Some("s"));
+        assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn missing_saved_entry_gets_its_own_row() {
+        let (labels, ids, index) = rows(&available(), Some(&"gone".to_owned()), "mix");
+        assert_eq!(labels[2], "Saved mix (unavailable)");
+        assert_eq!(ids[2].as_deref(), Some("gone"));
+        assert_eq!(index, 2);
+    }
+
+    #[test]
+    fn empty_list_gets_a_placeholder_without_id() {
+        let (labels, ids, index) = rows(&[], None, "channel");
+        assert_eq!(labels, [NOTHING_LABEL]);
+        assert_eq!(ids, [None]);
+        assert_eq!(index, 0);
     }
 
     #[test]

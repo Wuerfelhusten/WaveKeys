@@ -5,22 +5,25 @@
 </p>
 
 WaveKeys is a lightweight Windows tray app that routes the media volume keys to
-Elgato Wave Link. The keys can change the channel of the app in the foreground,
-whole mixes, or individual Wave Link output devices.
+Elgato Wave Link.
 
 ## Features
 
-- Volume up, volume down and mute keys work globally, without focusing a window
-- **Focused app:** changes the channel the foreground app is routed into, in a mix you choose
-- **Mixes & devices:** changes the Personal, Stream or Chat mix, or any combination of
-  mixes and Wave Link output devices together
-- Mute follows one rule for several targets: if any is audible, all are muted; only
-  when all are muted, all are unmuted
-- Keys go back to Windows whenever WaveKeys has nothing to change, for example when
-  Wave Link is closed or the foreground app has no channel
-- Native volume overlay on the monitor under the mouse, with size, icon, text, font
-  and display time settings and a live preview
-- Pause from the tray, start with Windows, automatic Wave Link discovery and reconnect
+Volume up, volume down and mute work globally and control one of:
+
+| Mode | Changes |
+|---|---|
+| **Focused app** | The channel the app in the foreground is routed into, in a mix you choose |
+| **Mix** | One whole mix |
+| **Channel** | One fixed channel: its overall volume or its volume in one mix |
+| **Device** | One Wave Link output device, or whichever output Wave Link currently uses |
+
+- The keys go back to Windows whenever WaveKeys has nothing to change, for example when
+  Wave Link is closed or the foreground app has no channel.
+- The volume overlay looks like the Windows 11 volume flyout (Mica background, slider,
+  level) and appears on the monitor under the mouse. Size, text, font, display time and an
+  optional name line can be changed, with a live preview.
+- Pause from the tray, start with Windows, automatic Wave Link discovery and reconnect.
 
 ## Requirements
 
@@ -75,7 +78,7 @@ The workspace has three crates:
 
 - [Agash/WaveLink.Client](https://github.com/Agash/WaveLink.Client) documents the Wave
   Link protocol this client is based on.
-- [hugoalves-dev](https://github.com/hugoalves-dev) contributed control of several mixes.
+- [hugoalves-dev](https://github.com/hugoalves-dev) contributed the selection of mixes by ID.
 - The settings window is made with [Slint](https://slint.dev).
 
 ## License

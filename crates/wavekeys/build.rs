@@ -1,8 +1,7 @@
 // Copyright (c) Modding Forge
 
 //! Compiles the Slint UI and renders the application icon from its SVG:
-//! a multi-size `.ico` embedded as Windows resource, RGBA pixels for the tray
-//! and premultiplied BGRA pixels for the Direct2D overlay.
+//! a multi-size `.ico` embedded as Windows resource and RGBA pixels for the tray.
 
 use resvg::{tiny_skia::Pixmap, usvg};
 use std::{env, fs, path::PathBuf};
@@ -11,8 +10,6 @@ const ICON_SVG: &str = "assets/waveinput.svg";
 const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 /// Size of the tray icon pixels (`tray-icon.rgba`).
 const TRAY_SIZE: u32 = 64;
-/// Size of the overlay icon pixels (`overlay-icon.bgra`).
-const OVERLAY_SIZE: u32 = 128;
 
 fn main() {
     slint_build::compile_with_config(
@@ -37,12 +34,6 @@ fn main() {
 
     let tray = render(&tree, TRAY_SIZE);
     fs::write(out_dir.join("tray-icon.rgba"), unpremultiply(tray.data())).expect("write tray icon");
-    let overlay = render(&tree, OVERLAY_SIZE);
-    fs::write(
-        out_dir.join("overlay-icon.bgra"),
-        rgba_to_bgra(overlay.data()),
-    )
-    .expect("write overlay icon");
 
     if env::var("CARGO_CFG_WINDOWS").is_ok() {
         let mut resource = winresource::WindowsResource::new();
@@ -83,15 +74,6 @@ fn unpremultiply(pixels: &[u8]) -> Vec<u8> {
                 pixel[3],
             ]
         })
-        .collect()
-}
-
-fn rgba_to_bgra(pixels: &[u8]) -> Vec<u8> {
-    pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
         .collect()
 }
 

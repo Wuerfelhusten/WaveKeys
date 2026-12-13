@@ -1,21 +1,24 @@
 // Copyright (c) Modding Forge
 
-//! Overlay geometry. Proportions match WaveKeys 1.x.
+//! Overlay geometry. At default settings it matches the Windows 11 volume
+//! flyout, measured pixel by pixel on a screenshot at 100 % scaling.
 
 use wavekeys_core::OverlayConfig;
 
-/// Width in layout units at 100 % scale.
-const WIDTH: f32 = 430.0;
-const HEIGHT_WITH_NAME: f32 = 112.0;
-const HEIGHT_WITHOUT_NAME: f32 = 84.0;
-/// Layout units per logical pixel at a user scale of 100 %.
-const BASE_SCALE: f32 = 0.7;
-/// Font size in layout units at a text scale of 100 %.
-const BASE_FONT: f32 = 24.0;
-const PADDING: f32 = 16.0;
-const CONTENT_LEFT: f32 = 80.0;
-const ICON_SIZE: f32 = 48.0;
-const BAR_HEIGHT: f32 = 8.0;
+const WIDTH: f32 = 194.0;
+const ROW_HEIGHT: f32 = 48.0;
+/// Extra height for the name line above the slider.
+const NAME_HEIGHT: f32 = 20.0;
+const NAME_LEFT: f32 = 16.0;
+const NAME_FONT: f32 = 12.0;
+const ICON_CENTER: f32 = 21.0;
+const ICON_SIZE: f32 = 16.0;
+const RAIL_LEFT: f32 = 43.0;
+const RAIL_HEIGHT: f32 = 4.0;
+const VALUE_RIGHT: f32 = 179.0;
+const VALUE_WIDTH: f32 = 22.0;
+const VALUE_FONT: f32 = 14.0;
+const GAP: f32 = 4.0;
 
 /// A point in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,11 +30,6 @@ pub struct Point {
 impl Point {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
-    }
-
-    #[must_use]
-    pub fn shift(self, dx: f32, dy: f32) -> Self {
-        Self::new(self.x + dx, self.y + dy)
     }
 }
 
@@ -94,62 +92,57 @@ impl Rect {
 pub struct Layout {
     pub width: f32,
     pub height: f32,
+    /// Box for the speaker glyph or app icon.
     pub icon: Rect,
     /// Name text box, if names are shown.
     pub name: Option<Rect>,
-    pub bar: Rect,
-    pub percent: Rect,
-    pub font_size: f32,
+    /// Slider rail.
+    pub rail: Rect,
+    /// Value text box; the text is right-aligned.
+    pub value: Rect,
+    pub icon_font_size: f32,
+    pub value_font_size: f32,
+    pub name_font_size: f32,
 }
 
 impl Layout {
     pub fn new(config: &OverlayConfig, dpi: u32) -> Self {
-        let pixels = config.scale * BASE_SCALE * dpi as f32 / 96.0;
-        let font = BASE_FONT * config.text_scale;
-        let (height, icon_top, bar_top) = if config.show_name {
-            (HEIGHT_WITH_NAME, 44.0, 66.0)
-        } else {
-            (HEIGHT_WITHOUT_NAME, 18.0, 38.0)
-        };
-        let slot = Rect {
-            left: PADDING,
-            top: icon_top,
-            right: PADDING + ICON_SIZE,
-            bottom: icon_top + ICON_SIZE,
-        };
+        let pixels = config.scale * dpi as f32 / 96.0;
+        let name_height = if config.show_name { NAME_HEIGHT } else { 0.0 };
+        let height = ROW_HEIGHT + name_height;
+        let row = name_height + ROW_HEIGHT / 2.0;
         let icon_size = ICON_SIZE * config.icon_scale;
-        // Room for "100" at the chosen text size.
-        let percent_width = (font * 2.4).max(58.0);
-        let percent_left = WIDTH - PADDING / 2.0 - percent_width;
-        let bar = Rect {
-            left: CONTENT_LEFT,
-            top: bar_top,
-            right: percent_left - 12.0,
-            bottom: bar_top + BAR_HEIGHT,
+        let value_left = VALUE_RIGHT - VALUE_WIDTH * config.text_scale;
+        let rail = Rect {
+            left: RAIL_LEFT + (icon_size - ICON_SIZE) / 2.0,
+            top: row - RAIL_HEIGHT / 2.0,
+            right: value_left - GAP,
+            bottom: row + RAIL_HEIGHT / 2.0,
         };
-        let bar_center = bar.center().y;
         Self {
             width: (WIDTH * pixels).round(),
             height: (height * pixels).round(),
-            icon: Rect::centered(slot.center(), icon_size, icon_size).scaled(pixels),
+            icon: Rect::centered(Point::new(ICON_CENTER, row), icon_size, icon_size).scaled(pixels),
             name: config.show_name.then(|| {
                 Rect {
-                    left: CONTENT_LEFT,
-                    top: 8.0,
-                    right: WIDTH - PADDING,
-                    bottom: bar_top - 8.0,
+                    left: NAME_LEFT,
+                    top: 6.0,
+                    right: WIDTH - NAME_LEFT,
+                    bottom: 6.0 + NAME_HEIGHT + 4.0,
                 }
                 .scaled(pixels)
             }),
-            bar: bar.scaled(pixels),
-            percent: Rect {
-                left: percent_left,
-                top: bar_center - font,
-                right: WIDTH - PADDING / 2.0,
-                bottom: bar_center + font,
+            rail: rail.scaled(pixels),
+            value: Rect {
+                left: value_left - GAP,
+                top: row - ROW_HEIGHT / 2.0,
+                right: VALUE_RIGHT,
+                bottom: row + ROW_HEIGHT / 2.0,
             }
             .scaled(pixels),
-            font_size: font * pixels,
+            icon_font_size: icon_size * pixels,
+            value_font_size: VALUE_FONT * config.text_scale * pixels,
+            name_font_size: NAME_FONT * config.text_scale * pixels,
         }
     }
 }
@@ -159,32 +152,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_layout_matches_1x_size() {
+    fn default_layout_matches_the_windows_flyout() {
         let layout = Layout::new(&OverlayConfig::default(), 96);
-        assert_eq!((layout.width, layout.height), (301.0, 78.0));
-        assert!(layout.name.is_some());
+        assert_eq!((layout.width, layout.height), (194.0, 48.0));
+        assert_eq!(layout.name, None);
+        assert_eq!((layout.rail.left, layout.rail.right), (43.0, 153.0));
+        assert_eq!((layout.rail.top, layout.rail.bottom), (22.0, 26.0));
+        assert_eq!(layout.icon.center(), Point::new(21.0, 24.0));
     }
 
     #[test]
-    fn layout_scales_with_dpi_and_hides_the_name() {
+    fn layout_follows_display_scaling() {
+        let layout = Layout::new(&OverlayConfig::default(), 120);
+        assert_eq!((layout.width, layout.height), (243.0, 60.0));
+        assert!((layout.value_font_size - 17.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_name_line_adds_height_above_the_slider() {
         let config = OverlayConfig {
-            show_name: false,
+            show_name: true,
             ..OverlayConfig::default()
         };
-        let layout = Layout::new(&config, 192);
-        assert_eq!((layout.width, layout.height), (602.0, 118.0));
-        assert_eq!(layout.name, None);
+        let layout = Layout::new(&config, 96);
+        assert_eq!(layout.height, 68.0);
+        assert!(layout.name.unwrap().bottom <= layout.rail.top);
     }
 
     #[test]
-    fn large_text_keeps_the_percentage_inside_the_window() {
+    fn larger_text_shortens_the_rail() {
         let config = OverlayConfig {
             text_scale: 1.5,
             ..OverlayConfig::default()
         };
         let layout = Layout::new(&config, 96);
-        assert!(layout.percent.right <= layout.width);
-        assert!(layout.bar.right < layout.percent.left);
-        assert!(layout.bar.width() > 0.0);
+        assert!(layout.rail.right < 153.0);
+        assert!(layout.rail.right < layout.value.right);
     }
 }

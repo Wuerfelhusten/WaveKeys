@@ -1,6 +1,6 @@
 // Copyright (c) Modding Forge
 
-use crate::{Channel, Error, Mix, OutputDevice, Result};
+use crate::{Channel, Error, MainOutput, Mix, OutputDevice, Result};
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
@@ -171,12 +171,17 @@ impl Client {
         list(&self.call("getChannels", Value::Null).await?, "channels")
     }
 
-    /// All output devices.
-    pub async fn output_devices(&self) -> Result<Vec<OutputDevice>> {
-        list(
-            &self.call("getOutputDevices", Value::Null).await?,
-            "outputDevices",
-        )
+    /// All output devices and the output Wave Link currently uses.
+    pub async fn output_devices(&self) -> Result<(Vec<OutputDevice>, Option<MainOutput>)> {
+        let response = self.call("getOutputDevices", Value::Null).await?;
+        Ok((list(&response, "outputDevices")?, main_output(&response)))
+    }
+
+    /// Sets the overall level and mute state of a channel.
+    pub async fn set_channel(&self, channel_id: &str, level: f32, muted: bool) -> Result<()> {
+        self.call("setChannel", set_channel_params(channel_id, level, muted))
+            .await
+            .map(drop)
     }
 
     /// Sets the level and mute state of a whole mix.
@@ -295,6 +300,15 @@ fn set_mix_params(mix_id: &str, level: f32, muted: bool) -> Value {
     json!({ "id": mix_id, "mixId": mix_id, "isMuted": muted, "level": level })
 }
 
+/// `mainOutput` of a `getOutputDevices` result or `outputDevicesChanged` notification.
+pub(crate) fn main_output(response: &Value) -> Option<MainOutput> {
+    serde_json::from_value(response.get("mainOutput")?.clone()).ok()
+}
+
+fn set_channel_params(channel_id: &str, level: f32, muted: bool) -> Value {
+    json!({ "id": channel_id, "isMuted": muted, "level": level })
+}
+
 fn set_channel_mix_params(channel_id: &str, mix_id: &str, level: f32, muted: bool) -> Value {
     json!({ "id": channel_id, "mixes": [{ "id": mix_id, "isMuted": muted, "level": level }] })
 }
@@ -319,6 +333,10 @@ mod tests {
         assert_eq!(
             set_mix_params("m", 0.5, false),
             json!({ "id": "m", "mixId": "m", "isMuted": false, "level": 0.5 })
+        );
+        assert_eq!(
+            set_channel_params("c", 0.5, false),
+            json!({ "id": "c", "isMuted": false, "level": 0.5 })
         );
         assert_eq!(
             set_channel_mix_params("c", "m", 0.25, true),

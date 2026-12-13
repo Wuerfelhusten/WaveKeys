@@ -27,11 +27,32 @@ pub const SYSTEM_FONT: &str = "system";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ControlScope {
-    /// The channel of the focused application within [`Config::target_mix`].
+    /// The channel of the foreground app, within the selected mix.
     #[default]
     Focus,
-    /// Whole mixes or output devices, independent of focus.
-    Global,
+    /// One whole mix.
+    #[serde(alias = "global")]
+    Mix,
+    /// One fixed channel, overall or within the selected mix.
+    Channel,
+    /// One output device, fixed or the one Wave Link currently uses.
+    Device,
+}
+
+impl ControlScope {
+    /// All scopes in display order.
+    pub const ALL: [Self; 4] = [Self::Focus, Self::Mix, Self::Channel, Self::Device];
+}
+
+/// Which level of a fixed channel the keys change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelLevel {
+    /// The overall channel level.
+    #[default]
+    Overall,
+    /// The channel level within the selected mix.
+    Mix,
 }
 
 /// One of the standard Wave Link mixes, found by name.
@@ -59,6 +80,12 @@ impl MixKind {
             Self::Stream => "stream",
             Self::Chat => "chat",
         }
+    }
+
+    /// Whether a Wave Link mix name belongs to this kind, e.g. "Personal Mix".
+    #[must_use]
+    pub fn matches(self, mix_name: &str) -> bool {
+        mix_name.to_ascii_lowercase().contains(self.name_hint())
     }
 
     /// Display label.
@@ -105,7 +132,7 @@ impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            show_name: true,
+            show_name: false,
             scale: 1.0,
             icon_scale: 1.0,
             text_scale: 1.0,
@@ -123,12 +150,20 @@ pub struct Config {
     pub version: u32,
     /// What the volume keys change.
     pub control_scope: ControlScope,
-    /// Mix used in focus mode, and in global mode when nothing is selected.
+    /// Selected mix (focus, mix and channel-in-mix modes). When unset, the
+    /// mix matching [`Config::target_mix`] is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix_id: Option<String>,
+    /// Fallback mix kind; also the 1.x setting.
     pub target_mix: MixKind,
-    /// Mixes changed together in global mode.
-    pub target_mix_ids: Vec<String>,
-    /// Output device outputs changed together in global mode.
-    pub target_outputs: Vec<OutputTarget>,
+    /// Selected channel (channel mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// Which level of the channel changes (channel mode).
+    pub channel_level: ChannelLevel,
+    /// Selected output (device mode); unset means the output Wave Link uses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<OutputTarget>,
     /// Volume change per key press, in percentage points.
     pub step_percent: f32,
     /// Wave Link WebSocket URL, or `auto` to discover it.
@@ -146,9 +181,11 @@ impl Default for Config {
         Self {
             version: VERSION,
             control_scope: ControlScope::default(),
+            mix_id: None,
             target_mix: MixKind::default(),
-            target_mix_ids: Vec::new(),
-            target_outputs: Vec::new(),
+            channel_id: None,
+            channel_level: ChannelLevel::default(),
+            output: None,
             step_percent: 3.0,
             endpoint: "auto".to_owned(),
             rpc_timeout_ms: 1_500,
@@ -205,6 +242,7 @@ impl Config {
             info!("migrating WaveKeys 1.x settings");
             migrate_v1(&mut table);
         }
+        migrate_target_lists(&mut table);
         let config: Self = table.try_into()?;
         Ok(config.sanitized())
     }
@@ -243,15 +281,28 @@ impl Config {
         if overlay.font.trim().is_empty() {
             SYSTEM_FONT.clone_into(&mut overlay.font);
         }
-        self.target_mix_ids.dedup();
-        self.target_outputs.dedup();
         self
     }
+}
 
-    /// Whether global mode uses an explicit selection instead of [`Self::target_mix`].
-    #[must_use]
-    pub fn has_explicit_targets(&self) -> bool {
-        !self.target_mix_ids.is_empty() || !self.target_outputs.is_empty()
+/// Converts the target lists of 2.0 previews and the 1.x multi-mix
+/// contribution into the single selection: the first mix, else the first
+/// output (which switches to device mode).
+fn migrate_target_lists(table: &mut toml::Table) {
+    let mut first = |key: &str| match table.remove(key) {
+        Some(toml::Value::Array(items)) => items.into_iter().next(),
+        _ => None,
+    };
+    let mix = first("target_mix_ids");
+    let output = first("target_outputs");
+    let was_global = table.get("control_scope").and_then(toml::Value::as_str) == Some("global");
+    if let Some(mix) = mix {
+        table.entry("mix_id").or_insert(mix);
+    } else if let Some(output) = output {
+        table.entry("output").or_insert(output);
+        if was_global {
+            table.insert("control_scope".to_owned(), "device".into());
+        }
     }
 }
 
@@ -316,11 +367,14 @@ mod tests {
     #[test]
     fn defaults_round_trip() {
         let config = Config {
-            target_mix_ids: vec!["mix".to_owned()],
-            target_outputs: vec![OutputTarget {
+            control_scope: ControlScope::Channel,
+            mix_id: Some("mix".to_owned()),
+            channel_id: Some("channel".to_owned()),
+            channel_level: ChannelLevel::Mix,
+            output: Some(OutputTarget {
                 device_id: "device".to_owned(),
                 output_id: "output".to_owned(),
-            }],
+            }),
             ..Config::default()
         };
         let text = toml::to_string_pretty(&config).unwrap();
@@ -353,8 +407,8 @@ mod tests {
         assert_eq!(config.version, VERSION);
         assert_eq!(config.step_percent, 5.0);
         assert_eq!(config.target_mix, MixKind::Stream);
-        assert_eq!(config.target_mix_ids, ["a", "b"]);
-        assert_eq!(config.control_scope, ControlScope::Global);
+        assert_eq!(config.mix_id.as_deref(), Some("a"));
+        assert_eq!(config.control_scope, ControlScope::Mix);
         assert_eq!(config.log_level, "debug");
         assert_eq!(
             config.overlay,
@@ -371,6 +425,20 @@ mod tests {
     }
 
     #[test]
+    fn selected_outputs_switch_global_mode_to_device_mode() {
+        let text = "version = 2\ncontrol_scope = \"global\"\ntarget_mix_ids = []\n\n[[target_outputs]]\ndevice_id = \"d\"\noutput_id = \"o\"\n";
+        let config = Config::parse(text).unwrap();
+        assert_eq!(config.control_scope, ControlScope::Device);
+        assert_eq!(
+            config.output,
+            Some(OutputTarget {
+                device_id: "d".to_owned(),
+                output_id: "o".to_owned()
+            })
+        );
+    }
+
+    #[test]
     fn precalibrated_version_1_sizes_are_converted() {
         let config = Config::parse("overlay_scale = 0.7\noverlay_font_scale = 1.5\n").unwrap();
         assert!((config.overlay.scale - 1.0).abs() < 1e-6);
@@ -382,7 +450,8 @@ mod tests {
         let config = Config::parse("target_mix = \"chat\"\n").unwrap();
         assert_eq!(config.target_mix, MixKind::Chat);
         assert_eq!(config.overlay, OverlayConfig::default());
-        assert!(!config.has_explicit_targets());
+        assert_eq!(config.control_scope, ControlScope::Focus);
+        assert_eq!(config.mix_id, None);
     }
 
     #[test]

@@ -1,80 +1,140 @@
 // Copyright (c) Modding Forge
 
-import { Button, CheckBox, ComboBox, Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
+// Settings window, laid out like the Windows 11 Settings app: page title,
+// group headers, cards with icon, title, description and a control on the
+// right, indented sub-rows and expanders.
 
-// One selectable mix or output device.
-export struct TargetItem {
-    label: string,
-    selected: bool,
-    // False for saved selections Wave Link does not report (anymore).
-    available: bool,
+import { ComboBox, Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
+
+global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Windows 11 Settings colors.
+    out property <color> background: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> card-hover: dark ? #323232 : #f6f6f6;
+    out property <color> stroke: dark ? #1d1d1d : #e5e5e5;
+    out property <color> text: dark ? #ffffff : #1b1b1b;
+    out property <color> secondary: dark ? #c5c5c5 : #5d5d5d;
+    out property <color> warning-background: dark ? #433519 : #fff4ce;
+    out property <length> radius: 4px;
+    out property <string> icons: "Segoe Fluent Icons";
 }
 
-component SectionHeader inherits Text {
+component Glyph inherits Text {
+    font-family: Theme.icons;
+    font-size: 16px;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+}
+
+component GroupHeader inherits Text {
     font-size: 14px;
     font-weight: 600;
+    color: Theme.text;
 }
 
 component Card inherits Rectangle {
-    background: Palette.alternate-background;
-    border-radius: 8px;
+    background: Theme.card;
+    border-radius: Theme.radius;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Theme.stroke;
     VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        spacing: 2px;
         @children
     }
 }
 
 component Divider inherits Rectangle {
     height: 1px;
-    background: Palette.border;
+    background: Theme.stroke;
 }
 
-component Hint inherits Text {
-    font-size: 12px;
-    color: Palette.foreground.transparentize(40%);
-    wrap: word-wrap;
-}
-
-// Title and description on the left, control(s) on the right.
-component Row inherits HorizontalLayout {
+// One setting: optional icon, title and description, controls on the right.
+// Sub-rows are indented to the text column, like Windows expanders.
+component Row inherits Rectangle {
+    in property <string> icon;
     in property <string> title;
     in property <string> description;
-    spacing: 16px;
-    padding-top: 6px;
-    padding-bottom: 6px;
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        Text {
-            text: root.title;
-            wrap: word-wrap;
+    in property <bool> sub;
+    // Makes the whole row clickable, e.g. as expander header.
+    in property <bool> clickable;
+    callback clicked();
+    min-height: root.description == "" ? 48px : 68px;
+    background: touch.has-hover && root.clickable ? Theme.card-hover : transparent;
+    border-radius: Theme.radius;
+    HorizontalLayout {
+        padding-left: root.sub ? 56px : 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        if !root.sub: Glyph {
+            width: 24px;
+            text: root.icon;
         }
-        if root.description != "": Hint {
-            text: root.description;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-size: 14px;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.description != "": Text {
+                text: root.description;
+                font-size: 12px;
+                color: Theme.secondary;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+
+    touch := TouchArea {
+        enabled: root.clickable;
+        clicked => {
+            root.clicked();
         }
     }
-    @children
 }
 
-// Slider with its value as text.
+// "On"/"Off" label and switch, as in Windows Settings.
+component Toggle inherits HorizontalLayout {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    spacing: 12px;
+    alignment: end;
+    Text {
+        vertical-alignment: center;
+        text: root.checked ? "On" : "Off";
+        color: root.enabled ? Theme.text : Theme.secondary;
+    }
+    Switch {
+        enabled: root.enabled;
+        checked <=> root.checked;
+        toggled => {
+            root.toggled();
+        }
+    }
+}
+
 component ValueSlider inherits HorizontalLayout {
     in property <float> minimum;
     in property <float> maximum;
     in property <string> text;
-    in property <bool> enabled: true;
     in-out property <float> value;
     callback edited();
-    spacing: 8px;
+    spacing: 12px;
     alignment: end;
+    Text {
+        width: 48px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: root.text;
+        color: Theme.secondary;
+    }
     Slider {
-        width: 150px;
-        enabled: root.enabled;
+        width: 180px;
         minimum: root.minimum;
         maximum: root.maximum;
         value <=> root.value;
@@ -82,54 +142,18 @@ component ValueSlider inherits HorizontalLayout {
             root.edited();
         }
     }
-    Text {
-        width: 52px;
-        vertical-alignment: center;
-        horizontal-alignment: right;
-        text: root.text;
-        opacity: root.enabled ? 1 : 0.5;
-    }
 }
 
-component TargetList inherits VerticalLayout {
-    in property <string> heading;
-    in property <[TargetItem]> items;
-    in property <string> empty-text;
-    callback toggled(int, bool);
-    callback removed(int);
-    spacing: 2px;
-    Hint {
-        text: root.heading;
-    }
-    if root.items.length == 0: Text {
-        text: root.empty-text;
-        opacity: 0.6;
-    }
-    for item[index] in root.items: HorizontalLayout {
-        spacing: 8px;
-        CheckBox {
-            horizontal-stretch: 1;
-            text: item.label;
-            checked: item.selected;
-            enabled: item.available;
-            toggled => {
-                root.toggled(index, self.checked);
-            }
-        }
-        if !item.available: Button {
-            text: "Remove";
-            clicked => {
-                root.removed(index);
-            }
-        }
-    }
+component Choice inherits ComboBox {
+    width: 240px;
+    max-height: 32px;
 }
 
 component Link inherits Text {
     in property <string> url;
     callback open(string);
-    color: area.has-hover ? Palette.accent-background : Palette.foreground.transparentize(30%);
-    font-size: 12px;
+    font-size: 14px;
+    color: area.has-hover ? Palette.accent-background.brighter(20%) : Palette.accent-background;
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -139,16 +163,21 @@ component Link inherits Text {
 }
 
 export component SettingsWindow inherits Window {
-    // Media keys
-    in-out property <int> scope;
+    // 0 focused app, 1 mix, 2 channel, 3 device.
+    in-out property <int> mode;
+    in property <[string]> mixes;
     in-out property <int> mix;
+    in property <[string]> channels;
+    in-out property <int> channel;
+    // "Channel volume", then one entry per mix.
+    in property <[string]> channel-levels;
+    in-out property <int> channel-level;
+    // "Active output in Wave Link", then the outputs.
+    in property <[string]> devices;
+    in-out property <int> device;
     in-out property <float> step;
-    in property <bool> explicit-targets;
-    // Targets
-    in property <bool> connected;
-    in property <[TargetItem]> mixes;
-    in property <[TargetItem]> outputs;
-    // Overlay
+    in property <bool> connected: true;
+
     in-out property <bool> overlay-enabled;
     in-out property <bool> show-name;
     in-out property <float> overlay-scale;
@@ -157,289 +186,353 @@ export component SettingsWindow inherits Window {
     in-out property <float> hide-after;
     in property <[string]> fonts;
     in-out property <int> font;
-    // General
+
     in-out property <bool> autostart;
     in property <string> version;
 
     // Any of the settings above changed.
     callback changed();
     callback autostart-toggled(bool);
-    // `list` is 0 for mixes and 1 for outputs.
-    callback target-toggled(int, int, bool);
-    callback target-removed(int, int);
     callback open-url(string);
+
+    property <bool> appearance-open;
 
     title: "WaveKeys";
     icon: @image-url("../assets/waveinput.svg");
-    preferred-width: 480px;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
+    preferred-width: 640px;
     preferred-height: 720px;
-    min-width: 420px;
-    min-height: 420px;
-    background: Palette.background;
+    min-width: 500px;
+    min-height: 400px;
+    background: Theme.background;
 
-    VerticalLayout {
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                padding: 20px;
-                spacing: 8px;
-                alignment: start;
+    ScrollView {
+        VerticalLayout {
+            padding-left: 36px;
+            padding-right: 36px;
+            padding-top: 28px;
+            padding-bottom: 36px;
+            spacing: 4px;
+            alignment: start;
 
-                SectionHeader {
-                    text: "Media keys";
-                }
-
-                Card {
-                    Row {
-                        title: "Volume keys change";
-                        description: root.scope == 0 ? "The channel of the app in the foreground" : "Whole mixes or output devices, independent of focus";
-                        ComboBox {
-                            width: 180px;
-                            model: ["Focused app", "Mixes & devices"];
-                            current-index <=> root.scope;
-                            selected => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Divider { }
-
-                    Row {
-                        title: "Mix";
-                        description: root.scope == 0 ? "Mix in which the app's channel is changed" : root.explicit-targets ? "Not used while targets are selected below" : "Mix the volume keys change";
-                        ComboBox {
-                            width: 180px;
-                            enabled: root.scope == 0 || !root.explicit-targets;
-                            model: ["Personal Mix", "Stream Mix", "Chat Mix"];
-                            current-index <=> root.mix;
-                            selected => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Divider { }
-
-                    Row {
-                        title: "Step size";
-                        description: "Volume change per key press";
-                        ValueSlider {
-                            minimum: 0.5;
-                            maximum: 25;
-                            value <=> root.step;
-                            text: "\{round(root.step * 2) / 2} %";
-                            edited => {
-                                root.changed();
-                            }
-                        }
-                    }
-                }
-
-                if root.scope == 1: Card {
-                    Row {
-                        title: "Targets";
-                        description: "Change several mixes and output devices together. Leave empty to use the mix above.";
-                    }
-
-                    if !root.connected: Hint {
-                        text: "Wave Link is not running. Start it to see its mixes and devices.";
-                    }
-
-                    TargetList {
-                        heading: "Mixes";
-                        items: root.mixes;
-                        empty-text: "No mixes";
-                        toggled(index, selected) => {
-                            root.target-toggled(0, index, selected);
-                        }
-                        removed(index) => {
-                            root.target-removed(0, index);
-                        }
-                    }
-
-                    TargetList {
-                        padding-top: 8px;
-                        padding-bottom: 6px;
-                        heading: "Output devices";
-                        items: root.outputs;
-                        empty-text: "No output devices";
-                        toggled(index, selected) => {
-                            root.target-toggled(1, index, selected);
-                        }
-                        removed(index) => {
-                            root.target-removed(1, index);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                SectionHeader {
-                    text: "Volume overlay";
-                }
-
-                Card {
-                    Row {
-                        title: "Show overlay";
-                        description: "Show the new level after a change";
-                        Switch {
-                            checked <=> root.overlay-enabled;
-                            toggled => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Divider { }
-
-                    Row {
-                        title: "Show name";
-                        description: "Channel, mix or device name above the level";
-                        Switch {
-                            enabled: root.overlay-enabled;
-                            checked <=> root.show-name;
-                            toggled => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Divider { }
-
-                    Row {
-                        title: "Size";
-                        ValueSlider {
-                            enabled: root.overlay-enabled;
-                            minimum: 0.5;
-                            maximum: 2;
-                            value <=> root.overlay-scale;
-                            text: "\{round(root.overlay-scale * 100)} %";
-                            edited => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Row {
-                        title: "Icon size";
-                        ValueSlider {
-                            enabled: root.overlay-enabled;
-                            minimum: 0.5;
-                            maximum: 1.5;
-                            value <=> root.icon-scale;
-                            text: "\{round(root.icon-scale * 100)} %";
-                            edited => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Row {
-                        title: "Text size";
-                        ValueSlider {
-                            enabled: root.overlay-enabled;
-                            minimum: 0.5;
-                            maximum: 1.5;
-                            value <=> root.text-scale;
-                            text: "\{round(root.text-scale * 100)} %";
-                            edited => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Divider { }
-
-                    Row {
-                        title: "Font";
-                        ComboBox {
-                            width: 200px;
-                            enabled: root.overlay-enabled;
-                            model: root.fonts;
-                            current-index <=> root.font;
-                            selected => {
-                                root.changed();
-                            }
-                        }
-                    }
-
-                    Row {
-                        title: "Hide after";
-                        description: "Time after the last change";
-                        ValueSlider {
-                            enabled: root.overlay-enabled;
-                            minimum: 0.1;
-                            maximum: 10;
-                            value <=> root.hide-after;
-                            text: "\{round(root.hide-after * 10) / 10} s";
-                            edited => {
-                                root.changed();
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                SectionHeader {
-                    text: "General";
-                }
-
-                Card {
-                    Row {
-                        title: "Start with Windows";
-                        description: "Start WaveKeys after signing in";
-                        Switch {
-                            checked <=> root.autostart;
-                            toggled => {
-                                root.autostart-toggled(self.checked);
-                            }
-                        }
-                    }
-                }
+            Text {
+                text: "WaveKeys";
+                font-family: "Segoe UI Variable Display";
+                font-size: 28px;
+                font-weight: 600;
+                color: Theme.text;
             }
-        }
 
-        Divider { }
-
-        HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 16px;
-            Link {
-                text: "GitHub";
-                url: "https://github.com/Wuerfelhusten/WaveKeys";
-                open(url) => {
-                    root.open-url(url);
-                }
-            }
-            Link {
-                text: "Ko-fi";
-                url: "https://ko-fi.com/wuerfelhusten";
-                open(url) => {
-                    root.open-url(url);
-                }
-            }
-            Link {
-                text: "Made with Slint";
-                url: "https://slint.dev";
-                open(url) => {
-                    root.open-url(url);
-                }
-            }
             Rectangle {
-                horizontal-stretch: 1;
+                height: 16px;
             }
-            Hint {
-                text: "Changes are saved automatically · v\{root.version}";
-                vertical-alignment: center;
+
+            if !root.connected: Rectangle {
+                background: Theme.warning-background;
+                border-radius: Theme.radius;
+                HorizontalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+                    Glyph {
+                        text: "\u{E7BA}";
+                        color: #fce100;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Wave Link is not running. The media keys control Windows until it starts.";
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if !root.connected: Rectangle {
+                height: 8px;
+            }
+
+            Card {
+                Row {
+                    icon: "\u{E767}";
+                    title: "Volume keys control";
+                    description: "What the media volume keys change";
+                    Choice {
+                        model: ["Focused app", "Mix", "Channel", "Device"];
+                        current-index <=> root.mode;
+                        selected => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                Divider { }
+
+                if root.mode == 0 || root.mode == 1: Row {
+                    sub: true;
+                    title: root.mode == 0 ? "Mix of the focused app" : "Mix";
+                    Choice {
+                        model: root.mixes;
+                        current-index <=> root.mix;
+                        selected => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.mode == 2: Row {
+                    sub: true;
+                    title: "Channel";
+                    Choice {
+                        model: root.channels;
+                        current-index <=> root.channel;
+                        selected => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.mode == 2: Divider { }
+
+                if root.mode == 2: Row {
+                    sub: true;
+                    title: "Slider";
+                    Choice {
+                        model: root.channel-levels;
+                        current-index <=> root.channel-level;
+                        selected => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.mode == 3: Row {
+                    sub: true;
+                    title: "Device";
+                    Choice {
+                        model: root.devices;
+                        current-index <=> root.device;
+                        selected => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                Divider { }
+
+                Row {
+                    sub: true;
+                    title: "Step per key press";
+                    ValueSlider {
+                        minimum: 0.5;
+                        maximum: 25;
+                        value <=> root.step;
+                        text: "\{round(root.step * 2) / 2} %";
+                        edited => {
+                            root.changed();
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 24px;
+            }
+
+            GroupHeader {
+                text: "Volume overlay";
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            Card {
+                Row {
+                    icon: "\u{E7F4}";
+                    title: "Show volume overlay";
+                    description: "Shown above the taskbar after a change, like the Windows volume flyout";
+                    Toggle {
+                        checked <=> root.overlay-enabled;
+                        toggled => {
+                            root.changed();
+                        }
+                    }
+                }
+            }
+
+            if root.overlay-enabled: Card {
+                Row {
+                    icon: "\u{E790}";
+                    title: "Appearance";
+                    description: "Name, size, font and display time";
+                    clickable: true;
+                    clicked => {
+                        root.appearance-open = !root.appearance-open;
+                    }
+                    Glyph {
+                        width: 24px;
+                        font-size: 12px;
+                        text: root.appearance-open ? "\u{E70E}" : "\u{E70D}";
+                    }
+                }
+
+                if root.appearance-open: Divider { }
+
+                if root.appearance-open: Row {
+                    sub: true;
+                    title: "Show name";
+                    Toggle {
+                        checked <=> root.show-name;
+                        toggled => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.appearance-open: Divider { }
+
+                if root.appearance-open: Row {
+                    sub: true;
+                    title: "Size";
+                    ValueSlider {
+                        minimum: 0.5;
+                        maximum: 2;
+                        value <=> root.overlay-scale;
+                        text: "\{round(root.overlay-scale * 100)} %";
+                        edited => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.appearance-open: Divider { }
+
+                if root.appearance-open: Row {
+                    sub: true;
+                    title: "Icon size";
+                    ValueSlider {
+                        minimum: 0.5;
+                        maximum: 1.5;
+                        value <=> root.icon-scale;
+                        text: "\{round(root.icon-scale * 100)} %";
+                        edited => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.appearance-open: Divider { }
+
+                if root.appearance-open: Row {
+                    sub: true;
+                    title: "Text size";
+                    ValueSlider {
+                        minimum: 0.5;
+                        maximum: 1.5;
+                        value <=> root.text-scale;
+                        text: "\{round(root.text-scale * 100)} %";
+                        edited => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.appearance-open: Divider { }
+
+                if root.appearance-open: Row {
+                    sub: true;
+                    title: "Font";
+                    Choice {
+                        model: root.fonts;
+                        current-index <=> root.font;
+                        selected => {
+                            root.changed();
+                        }
+                    }
+                }
+
+                if root.appearance-open: Divider { }
+
+                if root.appearance-open: Row {
+                    sub: true;
+                    title: "Display time";
+                    ValueSlider {
+                        minimum: 0.5;
+                        maximum: 10;
+                        value <=> root.hide-after;
+                        text: "\{round(root.hide-after * 10) / 10} s";
+                        edited => {
+                            root.changed();
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 24px;
+            }
+
+            GroupHeader {
+                text: "General";
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            Card {
+                Row {
+                    icon: "\u{E7E8}";
+                    title: "Start with Windows";
+                    description: "Start WaveKeys after signing in";
+                    Toggle {
+                        checked <=> root.autostart;
+                        toggled => {
+                            root.autostart-toggled(root.autostart);
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 24px;
+            }
+
+            GroupHeader {
+                text: "About";
+            }
+
+            HorizontalLayout {
+                padding-top: 8px;
+                spacing: 24px;
+                Link {
+                    text: "GitHub";
+                    url: "https://github.com/Wuerfelhusten/WaveKeys";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+                Link {
+                    text: "Support on Ko-fi";
+                    url: "https://ko-fi.com/wuerfelhusten";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+                Link {
+                    text: "Made with Slint";
+                    url: "https://slint.dev";
+                    open(url) => {
+                        root.open-url(url);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "Version \{root.version}";
+                    color: Theme.secondary;
+                }
             }
         }
     }

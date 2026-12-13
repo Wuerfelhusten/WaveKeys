@@ -38,6 +38,8 @@ pub struct Connection {
     pub connected: bool,
     /// Mix IDs and names.
     pub mixes: Vec<(String, String)>,
+    /// Channel IDs and names.
+    pub channels: Vec<(String, String)>,
     /// Device outputs and display names.
     pub outputs: Vec<(OutputTarget, String)>,
 }
@@ -226,20 +228,17 @@ impl Backend {
         }
         let config = self.config.borrow().clone();
         let foreground = self.foreground.borrow().clone();
-        let targets = match resolve(&config, &link.snapshot, foreground.as_deref()) {
-            Ok(targets) => targets,
+        let resolved = match resolve(&config, &link.snapshot, foreground.as_deref()) {
+            Ok(resolved) => resolved,
             Err(reason) => {
                 debug!(%reason, "key press has no target");
                 return Ok(());
             }
         };
-        let changes = action.plan(config.step_percent, &targets);
-        for change in &changes {
-            link.apply(change).await?;
-        }
-        if config.overlay.enabled
-            && let Some(feedback) = Feedback::of(&targets, &changes)
-        {
+        let change = action.plan(config.step_percent, &resolved);
+        link.apply(&change).await?;
+        if config.overlay.enabled {
+            let feedback = Feedback::of(&resolved, &change);
             let _ = self.events.send(Event::Feedback(feedback));
         }
         Ok(())
@@ -268,6 +267,11 @@ impl Backend {
                 .mixes
                 .iter()
                 .map(|mix| (mix.id.clone(), mix.name.clone()))
+                .collect(),
+            channels: snapshot
+                .channels
+                .iter()
+                .map(|channel| (channel.id.clone(), channel.name.clone()))
                 .collect(),
             outputs: snapshot
                 .output_devices
@@ -315,6 +319,10 @@ impl Link {
             Target::Mix(id) => {
                 self.client.set_mix(id, *level, *muted).await?;
                 self.snapshot.record_mix(id, *level, *muted);
+            }
+            Target::Channel(id) => {
+                self.client.set_channel(id, *level, *muted).await?;
+                self.snapshot.record_channel(id, *level, *muted);
             }
             Target::ChannelMix { channel, mix } => {
                 self.client

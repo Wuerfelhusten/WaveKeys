@@ -9,9 +9,8 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-                DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+                DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
             },
             Gdi::{
                 GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -19,7 +18,6 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::MARGINS,
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HTTRANSPARENT,
@@ -163,7 +161,8 @@ pub fn hide(window: HWND) {
     let _ = unsafe { ShowWindow(window, SW_HIDE) };
 }
 
-/// Dark acrylic backdrop with rounded corners, like the Windows flyouts.
+// Dark Mica backdrop, rounded corners and the dark border of the Windows
+/// volume flyout.
 fn apply_backdrop(window: HWND) {
     fn set<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
         // SAFETY: `value` points to a `T` of the size passed.
@@ -181,15 +180,8 @@ fn apply_backdrop(window: HWND) {
     }
     set(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &1u32);
     set(window, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
-    set::<DWM_SYSTEMBACKDROP_TYPE>(window, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_TRANSIENTWINDOW);
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
-    // SAFETY: extends the backdrop behind the whole client area.
-    let _ = unsafe { DwmExtendFrameIntoClientArea(window, &raw const margins) };
+    // COLORREF 0x00BBGGRR, measured on the flyout.
+    set(window, DWMWA_BORDER_COLOR, &0x0022_2222_u32);
 }
 
 unsafe extern "system" fn window_proc(
