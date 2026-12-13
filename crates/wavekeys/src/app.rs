@@ -14,21 +14,34 @@ use crate::{
     },
     settings::Settings,
     tray::{self, Tray},
+    update::Updater,
 };
 use anyhow::Context as _;
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wavekeys_core::Config;
 
-pub fn run() -> anyhow::Result<()> {
+/// Runs the tray app. `after_update` is set when the installer starts the new
+/// version.
+/// How long a start after an update waits for the old instance to exit.
+const UPDATE_WAIT: Duration = Duration::from_secs(15);
+
+pub fn run(after_update: bool) -> anyhow::Result<()> {
     platform::init_com();
     select_ui_backend()?;
     let (commands_tx, mut commands) = mpsc::unbounded_channel();
     let activate = commands_tx.clone();
-    let _instance = match instance::acquire(move || {
-        let _ = activate.send(tray::Command::OpenSettings);
-    })? {
+    let _instance = match instance::acquire(
+        move || {
+            let _ = activate.send(tray::Command::OpenSettings);
+        },
+        if after_update {
+            UPDATE_WAIT
+        } else {
+            Duration::ZERO
+        },
+    )? {
         Startup::First(guard) => guard,
         Startup::AlreadyRunning => return Ok(()),
     };
@@ -53,6 +66,7 @@ pub fn run() -> anyhow::Result<()> {
     let overlay = Overlay::new(theme::accent_for_dark_mode(), backend.actions.clone())?;
     let settings = Settings::new(backend.config, Rc::clone(&overlay));
     let tray = Rc::new(Tray::create(commands_tx)?);
+    let _updater = Updater::start(Rc::clone(&settings));
 
     // Follow accent color and theme changes live.
     let (colors_tx, mut colors) = mpsc::unbounded_channel();

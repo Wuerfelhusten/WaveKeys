@@ -33,12 +33,15 @@ Volume up, volume down and mute work globally and control one of:
 
 ## Installation
 
-1. Download the archive from the latest GitHub release and extract it to a permanent location.
-2. Start `WaveKeys.exe`. On the first start the settings open; afterwards WaveKeys
-   stays in the notification area.
+1. Download `WaveKeys-<version>-setup.exe` from the latest GitHub release and run it. It
+   installs for the current user, no administrator rights needed.
+2. Start WaveKeys from the Start menu. On the first start the settings open; afterwards
+   WaveKeys stays in the notification area.
 3. Optionally enable **Start with Windows**.
 
-Starting WaveKeys again while it runs opens its settings.
+Starting WaveKeys again while it runs opens its settings. WaveKeys looks for updates
+shortly after it starts and offers them; "Check for updates" under About checks on request.
+Uninstall it under Settings > Apps.
 
 ## Settings
 

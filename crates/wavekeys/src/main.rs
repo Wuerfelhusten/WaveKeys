@@ -12,6 +12,8 @@ mod overlay;
 mod platform;
 mod settings;
 mod tray;
+mod ui;
+mod update;
 
 use clap::Parser as _;
 use cli::{Cli, Command};
@@ -25,7 +27,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let result = match cli.command {
-        None | Some(Command::Serve) => app::run(),
+        None | Some(Command::Serve) => app::run(cli.after_update),
         Some(command) => {
             logging::to_stderr();
             cli::run(command)

@@ -1,0 +1,146 @@
+// Copyright (c) Modding Forge
+
+// Theme resources and controls shared by all WaveKeys windows.
+
+import { Palette } from "std-widgets.slint";
+
+// WinUI 3 theme resources for content on Mica.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> text: dark ? #ffffff : #000000e4;
+    out property <color> secondary: dark ? #ffffffc5 : #0000009e;
+    out property <color> disabled: dark ? #ffffff5d : #0000005c;
+    // CardBackgroundFillColorDefault / CardStrokeColorDefault
+    out property <color> card: dark ? #ffffff0d : #ffffffb3;
+    out property <color> card-hover: dark ? #ffffff15 : #f9f9f980;
+    out property <color> card-stroke: dark ? #0000001a : #0000000f;
+    out property <color> divider: dark ? #0000004d : #0000000f;
+    // ControlFillColorDefault / Secondary / Tertiary, ControlStrokeColorDefault
+    out property <color> control: dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-hover: dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-pressed: dark ? #ffffff08 : #f9f9f94d;
+    // Measured on the Windows Settings ComboBox: the edge is barely visible,
+    // slightly lighter at the top.
+    out property <color> control-stroke: dark ? #ffffff04 : #0000000f;
+    out property <color> control-stroke-top: dark ? #ffffff07 : #00000005;
+    // Drop-down chevron, measured: brighter than secondary text.
+    out property <color> chevron: dark ? #ffffffe0 : #000000b0;
+    // Flyouts and list items.
+    out property <color> flyout: dark ? #2c2c2c : #f9f9f9;
+    out property <color> flyout-stroke: dark ? #00000033 : #0000000f;
+    out property <color> item-hover: dark ? #ffffff0f : #00000009;
+    out property <color> warning: dark ? #433519 : #fff4ce;
+    // AccentFillColorDefault; set from Windows by the app and kept current.
+    in-out property <color> accent: dark ? #60cdff : #005fb8;
+    // TextOnAccentFillColorPrimary.
+    out property <color> on-accent: dark ? #000000 : #ffffff;
+    // ControlStrongStroke / ControlStrongFill: switch border, slider rail.
+    out property <color> strong-stroke: dark ? #ffffff8b : #00000072;
+    // ControlAltFillColorSecondary: switch background when off.
+    out property <color> control-alt: dark ? #00000019 : #00000006;
+    out property <color> disabled-fill: dark ? #ffffff28 : #00000037;
+    // ControlSolidFillColorDefault: slider thumb.
+    out property <color> thumb: dark ? #454545 : #ffffff;
+    // ControlElevationBorder and AccentControlElevationBorder (flattened).
+    out property <color> button-stroke: dark ? #ffffff12 : #0000001a;
+    out property <color> accent-stroke: dark ? #ffffff14 : #00000029;
+    // ControlFillColorDisabled.
+    out property <color> control-disabled: dark ? #ffffff0b : #f9f9f94d;
+    out property <length> card-radius: 7px;
+    out property <length> control-radius: 5px;
+    out property <length> overlay-radius: 8px;
+    out property <duration> fast: 83ms;
+    out property <duration> normal: 167ms;
+    out property <duration> slow: 250ms;
+    out property <string> icons: "Segoe Fluent Icons";
+}
+
+export component Glyph inherits Text {
+    font-family: Theme.icons;
+    font-size: 16px;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+}
+
+// WinUI Button: 32 px high, standard or accent ("primary") style.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-width: 96px;
+    height: 32px;
+    border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: root.primary ? Theme.accent-stroke : Theme.button-stroke;
+    background: !root.enabled ? (root.primary ? Theme.disabled-fill : Theme.control-disabled)
+        : root.primary ? (touch.pressed ? Theme.accent.with-alpha(0.8)
+        : touch.has-hover ? Theme.accent.with-alpha(0.9) : Theme.accent)
+        : touch.pressed ? Theme.control-pressed
+        : touch.has-hover ? Theme.control-hover : Theme.control;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            color: !root.enabled ? Theme.disabled
+                : root.primary ? Theme.on-accent
+                : touch.pressed ? Theme.secondary : Theme.text;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// WinUI ProgressBar: 1 px track, 3 px rounded accent indicator.
+export component ProgressBar inherits Rectangle {
+    // 0 to 1.
+    in property <float> value;
+    height: 3px;
+
+    Rectangle {
+        y: 1px;
+        height: 1px;
+        background: Theme.strong-stroke;
+    }
+
+    Rectangle {
+        x: 0px;
+        width: parent.width * max(0, min(1, root.value));
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate width { duration: Theme.normal; }
+    }
+}
+
+// Text that opens something, in the accent color like a WinUI HyperlinkButton.
+export component Link inherits Text {
+    callback clicked();
+    color: touch.pressed ? Theme.accent.with-alpha(0.6)
+        : touch.has-hover ? Theme.accent.with-alpha(0.8) : Theme.accent;
+    font-size: 14px;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

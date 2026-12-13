@@ -13,6 +13,16 @@ WaveKeys 2.0 is a rewrite. Behavior stays the same unless listed here.
   Mica background, slider and level. The name line is optional (off by default).
 - New settings window in the style of the Windows 11 Settings app. Changes apply
   immediately and are saved automatically; the overlay shows a live preview.
+- Installer: WaveKeys installs per user, without administrator rights, with a Start menu
+  entry and an uninstaller. It replaces the ZIP archive.
+- Updates: shortly after the start, WaveKeys looks for a newer release on GitHub and offers
+  it. **Download** fetches the installer, checks its SHA-256, installs it and restarts
+  WaveKeys; **Ignore** skips that version until a newer one appears. "Check for updates"
+  under About checks on request. Testers on a pre-release also get newer pre-releases.
+- After an update, the first start shows what changed since the previous version.
+- The overlay: drag the bar to set the level, click the icon to mute, as in the Windows
+  flyout. It flies in and out like the flyout.
+- The accent color follows the Windows setting, also when it changes while WaveKeys runs.
 - Tray menu: pause media keys.
 - Starting WaveKeys again opens the settings of the running instance; the first start
   opens them automatically. The settings open on the monitor under the mouse.

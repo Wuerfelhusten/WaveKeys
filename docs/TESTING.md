@@ -9,10 +9,11 @@ Before you start: quit WaveKeys 1.x from its tray menu. If 1.x started with Wind
 
 ## Start and settings
 
-1. Start `WaveKeys.exe`. The settings open on the first start (only if there is no 1.x
+1. Run `WaveKeys-2.0.0-rc.1-setup.exe`: no administrator prompt, WaveKeys appears in the
+   Start menu. Start it there. The settings open on the first start (only if there is no 1.x
    settings file), centered on the monitor under the mouse.
 2. Your 1.x settings were taken over (step size, mix, overlay sizes, font, display time).
-3. Start `WaveKeys.exe` a second time: the running instance opens its settings, no second
+3. Start WaveKeys from the Start menu a second time: the running instance opens its settings, no second
    tray icon appears.
 4. Close the settings and reopen them by clicking the tray icon.
 5. Change a few settings, quit WaveKeys from the tray, start it again: the changes are kept.
@@ -62,3 +63,15 @@ Before you start: quit WaveKeys 1.x from its tray menu. If 1.x started with Wind
 27. Tray menu "Pause media keys": the keys control Windows. Uncheck it: WaveKeys takes over
     again.
 28. In a terminal: `WaveKeys.exe inspect` prints mixes, channels and output devices.
+
+## Updates
+
+29. Under About, "Check for updates": the line under the version says "WaveKeys is up to
+    date" (as long as no newer release exists).
+30. When the next release candidate is out: within a few seconds after the start a window
+    "WaveKeys … is available" appears. **Download**: a progress bar runs, WaveKeys closes
+    and starts again by itself as the new version, and "What's new" lists the changes.
+31. Same with **Ignore** instead (on another release): after a restart the ignored
+    version is not offered again; "Check for updates" still finds it.
+32. Uninstall WaveKeys under Settings > Apps: it disappears from the Start menu and no
+    longer starts with Windows. Your settings in `%APPDATA%\WaveKeys` stay.

@@ -16,6 +16,10 @@ use wavelink::{Client, Snapshot};
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
+    /// Started by the installer after an update: wait until the previous
+    /// instance has exited instead of activating it.
+    #[arg(long, hide = true)]
+    pub after_update: bool,
 }
 
 #[derive(Clone, Copy, Debug, Subcommand)]

@@ -5,7 +5,11 @@
 
 use super::wide;
 use anyhow::{Context as _, bail};
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    thread,
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{
         Foundation::{
@@ -53,18 +57,26 @@ impl Drop for InstanceGuard {
 }
 
 /// Claims the single instance. `on_activate` runs on this thread when a later
-/// start asks for the settings. Must be called on the UI thread.
-pub fn acquire(on_activate: impl Fn() + 'static) -> anyhow::Result<Startup> {
-    // SAFETY: plain named-mutex creation; `GetLastError` is read right after.
-    let mutex = unsafe { CreateMutexW(None, false, w!("Local\\WaveKeys")) }
-        .context("create the instance mutex")?;
-    // SAFETY: no preconditions.
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+/// start asks for the settings. With a `wait`, a running instance gets that
+/// long to exit first (after an update). Must be called on the UI thread.
+pub fn acquire(on_activate: impl Fn() + 'static, wait: Duration) -> anyhow::Result<Startup> {
+    let deadline = Instant::now() + wait;
+    let mutex = loop {
+        // SAFETY: plain named-mutex creation; `GetLastError` is read right after.
+        let mutex = unsafe { CreateMutexW(None, false, w!("Local\\WaveKeys")) }
+            .context("create the instance mutex")?;
+        // SAFETY: no preconditions.
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            break mutex;
+        }
         // SAFETY: `mutex` is a valid handle we no longer need.
         let _ = unsafe { CloseHandle(mutex) };
-        activate_running();
-        return Ok(Startup::AlreadyRunning);
-    }
+        if Instant::now() >= deadline {
+            activate_running();
+            return Ok(Startup::AlreadyRunning);
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
     ON_ACTIVATE.with(|slot| *slot.borrow_mut() = Some(Box::new(on_activate)));
     let window = create_message_window().inspect_err(|_| {
         // SAFETY: `mutex` is valid and not stored anywhere else.

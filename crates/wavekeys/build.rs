@@ -17,7 +17,7 @@ const TRAY_SIZE: u32 = 64;
 
 fn main() {
     slint_build::compile_with_config(
-        "ui/settings.slint",
+        "ui/app.slint",
         slint_build::CompilerConfiguration::new().with_style("fluent".to_owned()),
     )
     .expect("compile Slint UI");

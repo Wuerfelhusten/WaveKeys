@@ -4,61 +4,8 @@
 // Mica window background, translucent cards, controls on the right, indented
 // sub-rows, an animated expander and a WinUI-like drop-down.
 
-import { Palette, ScrollView } from "std-widgets.slint";
-
-// WinUI 3 theme resources for content on Mica.
-export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <color> text: dark ? #ffffff : #000000e4;
-    out property <color> secondary: dark ? #ffffffc5 : #0000009e;
-    out property <color> disabled: dark ? #ffffff5d : #0000005c;
-    // CardBackgroundFillColorDefault / CardStrokeColorDefault
-    out property <color> card: dark ? #ffffff0d : #ffffffb3;
-    out property <color> card-hover: dark ? #ffffff15 : #f9f9f980;
-    out property <color> card-stroke: dark ? #0000001a : #0000000f;
-    out property <color> divider: dark ? #0000004d : #0000000f;
-    // ControlFillColorDefault / Secondary / Tertiary, ControlStrokeColorDefault
-    out property <color> control: dark ? #ffffff0f : #ffffffb3;
-    out property <color> control-hover: dark ? #ffffff15 : #f9f9f980;
-    out property <color> control-pressed: dark ? #ffffff08 : #f9f9f94d;
-    // Measured on the Windows Settings ComboBox: the edge is barely visible,
-    // slightly lighter at the top.
-    out property <color> control-stroke: dark ? #ffffff04 : #0000000f;
-    out property <color> control-stroke-top: dark ? #ffffff07 : #00000005;
-    // Drop-down chevron, measured: brighter than secondary text.
-    out property <color> chevron: dark ? #ffffffe0 : #000000b0;
-    // Flyouts and list items.
-    out property <color> flyout: dark ? #2c2c2c : #f9f9f9;
-    out property <color> flyout-stroke: dark ? #00000033 : #0000000f;
-    out property <color> item-hover: dark ? #ffffff0f : #00000009;
-    out property <color> warning: dark ? #433519 : #fff4ce;
-    // AccentFillColorDefault; set from Windows by the app and kept current.
-    in-out property <color> accent: dark ? #60cdff : #005fb8;
-    // TextOnAccentFillColorPrimary.
-    out property <color> on-accent: dark ? #000000 : #ffffff;
-    // ControlStrongStroke / ControlStrongFill: switch border, slider rail.
-    out property <color> strong-stroke: dark ? #ffffff8b : #00000072;
-    // ControlAltFillColorSecondary: switch background when off.
-    out property <color> control-alt: dark ? #00000019 : #00000006;
-    out property <color> disabled-fill: dark ? #ffffff28 : #00000037;
-    // ControlSolidFillColorDefault: slider thumb.
-    out property <color> thumb: dark ? #454545 : #ffffff;
-    out property <length> card-radius: 7px;
-    out property <length> control-radius: 5px;
-    out property <length> overlay-radius: 8px;
-    out property <duration> fast: 83ms;
-    out property <duration> normal: 167ms;
-    out property <duration> slow: 250ms;
-    out property <string> icons: "Segoe Fluent Icons";
-}
-
-component Glyph inherits Text {
-    font-family: Theme.icons;
-    font-size: 16px;
-    color: Theme.text;
-    vertical-alignment: center;
-    horizontal-alignment: center;
-}
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Glyph, Button } from "common.slint";
 
 component GroupHeader inherits Text {
     font-size: 14px;
@@ -97,6 +44,14 @@ component Row inherits Rectangle {
     background: touch.pressed && root.clickable ? Theme.control-pressed
         : touch.has-hover && root.clickable ? Theme.card-hover : transparent;
     animate background { duration: Theme.fast; }
+    // Below the content, so that buttons in the row get their own clicks.
+    touch := TouchArea {
+        enabled: root.clickable;
+        clicked => {
+            root.clicked();
+        }
+    }
+
     HorizontalLayout {
         padding-left: root.sub ? 56px : 16px;
         padding-right: 16px;
@@ -126,13 +81,6 @@ component Row inherits Rectangle {
         VerticalLayout {
             alignment: center;
             @children
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.clickable;
-        clicked => {
-            root.clicked();
         }
     }
 }
@@ -457,6 +405,10 @@ component Expander inherits Rectangle {
     in property <string> description;
     in property <bool> enabled: true;
     in-out property <bool> open;
+    // Optional button in the header, e.g. "Check for updates".
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    callback action-clicked();
     background: Theme.card;
     border-radius: Theme.card-radius;
     border-width: 1px;
@@ -472,15 +424,25 @@ component Expander inherits Rectangle {
             clicked => {
                 root.open = !root.open;
             }
-            Glyph {
-                width: 24px;
-                font-size: 12px;
-                text: "\u{E70D}";
-                color: Theme.secondary;
-                transform-rotation: root.open ? 180deg : 0deg;
-                animate transform-rotation {
-                    duration: Theme.normal;
-                    easing: ease-in-out;
+            HorizontalLayout {
+                spacing: 16px;
+                if root.action != "": Button {
+                    text: root.action;
+                    enabled: root.action-enabled;
+                    clicked => {
+                        root.action-clicked();
+                    }
+                }
+                Glyph {
+                    width: 24px;
+                    font-size: 12px;
+                    text: "\u{E70D}";
+                    color: Theme.secondary;
+                    transform-rotation: root.open ? 180deg : 0deg;
+                    animate transform-rotation {
+                        duration: Theme.normal;
+                        easing: ease-in-out;
+                    }
                 }
             }
         }
@@ -547,11 +509,15 @@ export component SettingsWindow inherits Window {
 
     in-out property <bool> autostart;
     in property <string> version;
+    // Result of the last update check, shown under the version.
+    in property <string> update-status;
+    in property <bool> checking-updates;
 
     // Any of the settings above changed.
     callback changed();
     callback autostart-toggled(bool);
     callback open-url(string);
+    callback check-updates();
 
     property <bool> appearance-open;
     title: "WaveKeys";
@@ -861,7 +827,12 @@ export component SettingsWindow inherits Window {
             Expander {
                 icon: "\u{E946}";
                 title: "About WaveKeys";
-                description: "Version \{root.version}";
+                description: root.update-status == "" ? "Version \{root.version}" : "Version \{root.version} · \{root.update-status}";
+                action: "Check for updates";
+                action-enabled: !root.checking-updates;
+                action-clicked => {
+                    root.check-updates();
+                }
 
                 LinkRow {
                     title: "GitHub";

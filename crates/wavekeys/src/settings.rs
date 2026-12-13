@@ -2,24 +2,12 @@
 
 //! Settings window. Every change is applied immediately and saved shortly after.
 
-/// Code generated from `ui/settings.slint`.
-#[allow(
-    unused_qualifications,
-    clippy::all,
-    clippy::pedantic,
-    clippy::undocumented_unsafe_blocks
-)]
-mod ui {
-    slint::include_modules!();
-}
-
-use self::ui::{SettingsWindow, Theme};
+use crate::ui::{self, SettingsWindow, Theme};
 use crate::{
     backend::Connection,
     overlay::{Monitor, Overlay},
     platform::{autostart, backdrop, fonts, shell, theme},
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{
     CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
@@ -34,11 +22,8 @@ use wavekeys_core::{
     ChannelLevel, Config, ControlScope, OutputTarget, OverlayConfig, config::SYSTEM_FONT,
 };
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::HWND,
     Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
-    UI::WindowsAndMessaging::{
-        GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    },
 };
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -58,6 +43,9 @@ pub struct Settings {
     save_timer: Timer,
     visible: Cell<bool>,
     state: RefCell<State>,
+    /// Last update check result, kept while the window is closed.
+    update_status: RefCell<(String, bool)>,
+    on_check_updates: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// Values behind the rows of the drop-down lists.
@@ -86,6 +74,8 @@ impl Settings {
             save_timer: Timer::default(),
             visible: Cell::new(false),
             state: RefCell::default(),
+            update_status: RefCell::default(),
+            on_check_updates: RefCell::new(None),
         })
     }
 
@@ -102,6 +92,9 @@ impl Settings {
         }
         let window = SettingsWindow::new()?;
         window.set_version(env!("CARGO_PKG_VERSION").into());
+        let (status, checking) = self.update_status.borrow().clone();
+        window.set_update_status(status.into());
+        window.set_checking_updates(checking);
         apply_accent(&window);
         self.connect_callbacks(&window);
         *self.window.borrow_mut() = Some(window.clone_strong());
@@ -128,14 +121,7 @@ impl Settings {
             return;
         }
         let opened = !self.visible.replace(true);
-        if let Some(window) = self.hwnd() {
-            backdrop::apply_mica(window, theme::apps_use_dark_mode());
-            if opened {
-                center_on_cursor_monitor(window);
-            }
-            // SAFETY: `window` is our live settings window.
-            let _ = unsafe { SetForegroundWindow(window) };
-        }
+        ui::present(window.window(), opened);
         self.update_preview();
     }
 
@@ -145,6 +131,21 @@ impl Settings {
         apply_accent(&window);
         if let Some(handle) = self.hwnd() {
             backdrop::apply_mica(handle, theme::apps_use_dark_mode());
+        }
+    }
+
+    /// Runs `handler` when the user asks for an update check.
+    pub fn on_check_updates(&self, handler: impl Fn() + 'static) {
+        *self.on_check_updates.borrow_mut() = Some(Box::new(handler));
+    }
+
+    /// Shows the update check state next to the version; `checking` disables
+    /// the button.
+    pub fn set_update_status(&self, status: &str, checking: bool) {
+        *self.update_status.borrow_mut() = (status.to_owned(), checking);
+        if let Some(window) = self.window() {
+            window.set_update_status(status.into());
+            window.set_checking_updates(checking);
         }
     }
 
@@ -164,6 +165,14 @@ impl Settings {
             upgrade(&this, |settings| settings.set_autostart(enabled));
         });
         window.on_open_url(|url| shell::open(&url));
+        let this = self.this.clone();
+        window.on_check_updates(move || {
+            upgrade(&this, |settings| {
+                if let Some(handler) = settings.on_check_updates.borrow().as_ref() {
+                    handler();
+                }
+            });
+        });
         let this = self.this.clone();
         window.window().on_close_requested(move || {
             upgrade(&this, Self::closed);
@@ -389,49 +398,13 @@ impl Settings {
     }
 
     fn hwnd(&self) -> Option<HWND> {
-        let window = self.window()?;
-        let handle = window.window().window_handle();
-        match handle.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
-            _ => None,
-        }
+        ui::hwnd(self.window()?.window())
     }
 }
 
 /// Sets the WinUI accent color (`AccentFillColorDefault`) for the window.
 fn apply_accent(window: &SettingsWindow) {
-    let theme::Rgb(r, g, b) = theme::accent();
-    window
-        .global::<Theme<'_>>()
-        .set_accent(slint::Color::from_rgb_u8(r, g, b));
-}
-
-/// Moves `window` to the middle of the work area of the monitor under the cursor.
-fn center_on_cursor_monitor(window: HWND) {
-    let Some(monitor) = Monitor::at_cursor() else {
-        return;
-    };
-    let mut frame = RECT::default();
-    // SAFETY: `window` is our live settings window; `frame` is a valid out parameter.
-    if unsafe { GetWindowRect(window, &raw mut frame) }.is_err() {
-        return;
-    }
-    let area = monitor.work_area;
-    let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-    let x = area.left + (area.right - area.left - width) / 2;
-    let y = area.top + ((area.bottom - area.top - height) / 2).max(0);
-    // SAFETY: moves our own window without resizing or reordering it.
-    let _ = unsafe {
-        SetWindowPos(
-            window,
-            None,
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        )
-    };
+    window.global::<Theme<'_>>().set_accent(ui::accent());
 }
 
 /// Runs `action` if the settings still exist; callbacks only hold weak references.

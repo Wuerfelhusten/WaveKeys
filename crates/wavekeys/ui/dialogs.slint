@@ -1,0 +1,269 @@
+// Copyright (c) Modding Forge
+
+// Update and "What's new" dialogs in the style of a WinUI 3 ContentDialog:
+// title and content on a raised layer, equal-width buttons below on Mica.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Button, ProgressBar, Link } from "common.slint";
+
+// One changelog line. kind: 0 version heading, 1 section heading, 2 bullet,
+// 3 paragraph.
+export struct NoteLine {
+    kind: int,
+    text: string,
+}
+
+component DialogTitle inherits Text {
+    font-size: 20px;
+    font-weight: 600;
+    color: Theme.text;
+    wrap: word-wrap;
+}
+
+component Body inherits Text {
+    font-size: 14px;
+    color: Theme.text;
+    wrap: word-wrap;
+}
+
+export component UpdateDialog inherits Window {
+    in property <string> version;
+    in property <string> current;
+    // 0 offered, 1 downloading, 2 installing, 3 failed.
+    in property <int> stage;
+    // Download progress, 0 to 1.
+    in property <float> progress;
+    in property <string> progress-text;
+    in property <string> error;
+    // False for releases without setup program: they open on GitHub instead.
+    in property <bool> has-installer: true;
+    callback download();
+    callback ignore();
+    callback open-release();
+    callback dismiss();
+
+    title: "WaveKeys update";
+    icon: @image-url("../assets/wavekeys.svg");
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
+    width: 460px;
+    height: 252px;
+    background: transparent;
+
+    VerticalLayout {
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.card;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                alignment: start;
+
+                DialogTitle {
+                    text: root.stage == 3 ? "The update failed" : "WaveKeys \{root.version} is available";
+                }
+
+                if root.stage == 0: VerticalLayout {
+                    spacing: 10px;
+                    Body {
+                        text: root.has-installer
+                            ? "You have version \{root.current}. WaveKeys downloads the update, installs it and restarts."
+                            : "You have version \{root.current}. This release has no installer; download it on GitHub.";
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Link {
+                            text: "Release notes";
+                            clicked => {
+                                root.open-release();
+                            }
+                        }
+                    }
+                }
+
+                if root.stage == 1 || root.stage == 2: VerticalLayout {
+                    spacing: 12px;
+                    Body {
+                        text: root.stage == 1 ? "Downloading the update…" : "Installing. WaveKeys restarts in a moment.";
+                    }
+                    ProgressBar {
+                        value: root.stage == 2 ? 1 : root.progress;
+                    }
+                    Text {
+                        text: root.progress-text;
+                        font-size: 12px;
+                        color: Theme.secondary;
+                    }
+                }
+
+                if root.stage == 3: Body {
+                    text: root.error;
+                    color: Theme.secondary;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.card-stroke;
+        }
+
+        HorizontalLayout {
+            padding: 24px;
+            spacing: 8px;
+
+            if root.stage == 0: Button {
+                horizontal-stretch: 1;
+                primary: true;
+                text: root.has-installer ? "Download" : "Open on GitHub";
+                clicked => {
+                    root.download();
+                }
+            }
+            if root.stage == 0: Button {
+                horizontal-stretch: 1;
+                text: "Ignore";
+                clicked => {
+                    root.ignore();
+                }
+            }
+
+            if root.stage == 1 || root.stage == 2: Button {
+                horizontal-stretch: 1;
+                primary: true;
+                enabled: false;
+                text: "Updating…";
+            }
+            if root.stage == 1 || root.stage == 2: Button {
+                horizontal-stretch: 1;
+                enabled: false;
+                text: "Ignore";
+            }
+
+            if root.stage == 3: Button {
+                horizontal-stretch: 1;
+                primary: true;
+                text: "Open on GitHub";
+                clicked => {
+                    root.open-release();
+                }
+            }
+            if root.stage == 3: Button {
+                horizontal-stretch: 1;
+                text: "Close";
+                clicked => {
+                    root.dismiss();
+                }
+            }
+        }
+    }
+}
+
+component NoteItem inherits VerticalLayout {
+    in property <NoteLine> line;
+    padding-top: root.line.kind == 0 ? 16px : root.line.kind == 1 ? 10px : 2px;
+    padding-bottom: root.line.kind <= 1 ? 2px : 0px;
+
+    if root.line.kind == 0: Text {
+        text: root.line.text;
+        font-size: 16px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+    if root.line.kind == 1: Text {
+        text: root.line.text;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+    if root.line.kind == 2: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "•";
+            color: Theme.secondary;
+            vertical-alignment: top;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.line.text;
+            wrap: word-wrap;
+            color: Theme.text;
+        }
+    }
+    if root.line.kind == 3: Text {
+        text: root.line.text;
+        wrap: word-wrap;
+        color: Theme.secondary;
+    }
+}
+
+export component WhatsNewDialog inherits Window {
+    in property <string> version;
+    in property <[NoteLine]> lines;
+    callback dismiss();
+    callback open-changelog();
+
+    title: "What's new in WaveKeys";
+    icon: @image-url("../assets/wavekeys.svg");
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
+    width: 540px;
+    height: 560px;
+    background: transparent;
+
+    VerticalLayout {
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.card;
+
+            VerticalLayout {
+                padding-top: 24px;
+                padding-left: 24px;
+                padding-right: 8px;
+                spacing: 8px;
+
+                DialogTitle {
+                    text: "What's new in WaveKeys \{root.version}";
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding-right: 16px;
+                        padding-bottom: 16px;
+                        alignment: start;
+                        for line in root.lines: NoteItem {
+                            line: line;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.card-stroke;
+        }
+
+        HorizontalLayout {
+            padding: 24px;
+            spacing: 8px;
+            Button {
+                horizontal-stretch: 1;
+                primary: true;
+                text: "Close";
+                clicked => {
+                    root.dismiss();
+                }
+            }
+            Button {
+                horizontal-stretch: 1;
+                text: "Full changelog";
+                clicked => {
+                    root.open-changelog();
+                }
+            }
+        }
+    }
+}

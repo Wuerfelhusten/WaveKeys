@@ -49,27 +49,53 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release executable
-        run: cargo build --release --locked -p wavekeys
-
-      - name: Package release
+      - name: Check that the tag matches the version
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist
-          Copy-Item target\release\wavekeys.exe dist\WaveKeys.exe
-          $archive = "dist\WaveKeys-${{ github.ref_name }}-windows-x64.zip"
-          Compress-Archive -Path dist\WaveKeys.exe -DestinationPath $archive
-          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $([IO.Path]::GetFileName($archive))" |
-            Set-Content "$archive.sha256"
+          # Tags may be spelled v2.0.0rc1 or v2.0.0-rc.1; compare without separators.
+          function Normalize([string]$text) { $text.Trim().TrimStart("v", "V").ToLowerInvariant() -replace "[-._]", "" }
+          $manifest = Get-Content Cargo.toml -Raw
+          if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "workspace version not found" }
+          if ((Normalize $Matches[1]) -ne (Normalize "${{ github.ref_name }}")) {
+            throw "Tag ${{ github.ref_name }} does not match the version $($Matches[1]) in Cargo.toml"
+          }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build release executable and installer
+        shell: pwsh
+        run: .\scripts\Installer.ps1
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          function Normalize([string]$text) { $text.Trim().TrimStart("v", "V").ToLowerInvariant() -replace "[-._]", "" }
+          $version = Normalize "${{ github.ref_name }}"
+          $notes = [System.Collections.Generic.List[string]]::new()
+          $inside = $false
+          foreach ($line in Get-Content CHANGELOG.md) {
+            if ($line -match "^## ") {
+              if ($inside) { break }
+              $inside = (Normalize $line.Substring(3)) -eq $version
+              continue
+            }
+            if ($inside) { $notes.Add($line) }
+          }
+          if (-not $inside) { throw "CHANGELOG.md has no section for ${{ github.ref_name }}" }
+          New-Item -ItemType Directory -Path dist | Out-Null
+          ($notes -join "`n").Trim() | Set-Content dist\notes.md -Encoding utf8
+          Copy-Item target\installer\* dist\
 
       - name: Upload release files
         uses: actions/upload-artifact@v4
         with:
           name: release-files
-          path: |
-            dist/*.zip
-            dist/*.sha256
+          path: dist/*
           if-no-files-found: error
 
   release:
@@ -89,6 +115,8 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: dist/*
+          body_path: dist/notes.md
+          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+          files: |
+            dist/*.exe
+            dist/*.sha256
