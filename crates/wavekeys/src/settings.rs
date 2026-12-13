@@ -17,7 +17,7 @@ use self::ui::SettingsWindow;
 use crate::{
     backend::Connection,
     overlay::{Monitor, Overlay},
-    platform::{autostart, fonts, shell},
+    platform::{autostart, backdrop, fonts, shell, theme},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{
@@ -106,6 +106,7 @@ impl Settings {
         }
         let opened = !self.visible.replace(true);
         if let Some(window) = self.hwnd() {
+            backdrop::apply_mica(window, theme::apps_use_dark_mode());
             if opened {
                 center_on_cursor_monitor(window);
             }

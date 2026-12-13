@@ -1,22 +1,39 @@
 // Copyright (c) Modding Forge
 
-// Settings window, laid out like the Windows 11 Settings app: page title,
-// group headers, cards with icon, title, description and a control on the
-// right, indented sub-rows and expanders.
+// Settings window in the style of WinUI 3 and the Windows 11 Settings app:
+// Mica window background, translucent cards, controls on the right, indented
+// sub-rows, an animated expander and a WinUI-like drop-down.
 
-import { ComboBox, Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
+import { Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
 
+// WinUI 3 theme resources for content on Mica.
 global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    // Windows 11 Settings colors.
-    out property <color> background: dark ? #202020 : #f3f3f3;
-    out property <color> card: dark ? #2b2b2b : #fbfbfb;
-    out property <color> card-hover: dark ? #323232 : #f6f6f6;
-    out property <color> stroke: dark ? #1d1d1d : #e5e5e5;
-    out property <color> text: dark ? #ffffff : #1b1b1b;
-    out property <color> secondary: dark ? #c5c5c5 : #5d5d5d;
-    out property <color> warning-background: dark ? #433519 : #fff4ce;
-    out property <length> radius: 4px;
+    out property <color> text: dark ? #ffffff : #000000e4;
+    out property <color> secondary: dark ? #ffffffc5 : #0000009e;
+    out property <color> disabled: dark ? #ffffff5d : #0000005c;
+    // CardBackgroundFillColorDefault / CardStrokeColorDefault
+    out property <color> card: dark ? #ffffff0d : #ffffffb3;
+    out property <color> card-hover: dark ? #ffffff15 : #f9f9f980;
+    out property <color> card-stroke: dark ? #0000001a : #0000000f;
+    out property <color> divider: dark ? #0000004d : #0000000f;
+    // ControlFillColorDefault / Secondary / Tertiary, ControlStrokeColorDefault
+    out property <color> control: dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-hover: dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-pressed: dark ? #ffffff08 : #f9f9f94d;
+    out property <color> control-stroke: dark ? #ffffff12 : #0000000f;
+    out property <color> control-stroke-bottom: dark ? #ffffff0a : #00000029;
+    // Flyouts and list items.
+    out property <color> flyout: dark ? #2c2c2c : #f9f9f9;
+    out property <color> flyout-stroke: dark ? #00000033 : #0000000f;
+    out property <color> item-hover: dark ? #ffffff0f : #00000009;
+    out property <color> warning: dark ? #433519 : #fff4ce;
+    out property <length> card-radius: 7px;
+    out property <length> control-radius: 5px;
+    out property <length> overlay-radius: 8px;
+    out property <duration> fast: 83ms;
+    out property <duration> normal: 167ms;
+    out property <duration> slow: 250ms;
     out property <string> icons: "Segoe Fluent Icons";
 }
 
@@ -36,9 +53,10 @@ component GroupHeader inherits Text {
 
 component Card inherits Rectangle {
     background: Theme.card;
-    border-radius: Theme.radius;
+    border-radius: Theme.card-radius;
     border-width: 1px;
-    border-color: Theme.stroke;
+    border-color: Theme.card-stroke;
+    clip: true;
     VerticalLayout {
         @children
     }
@@ -46,7 +64,7 @@ component Card inherits Rectangle {
 
 component Divider inherits Rectangle {
     height: 1px;
-    background: Theme.stroke;
+    background: Theme.divider;
 }
 
 // One setting: optional icon, title and description, controls on the right.
@@ -56,12 +74,14 @@ component Row inherits Rectangle {
     in property <string> title;
     in property <string> description;
     in property <bool> sub;
+    in property <bool> enabled: true;
     // Makes the whole row clickable, e.g. as expander header.
     in property <bool> clickable;
     callback clicked();
     min-height: root.description == "" ? 48px : 68px;
-    background: touch.has-hover && root.clickable ? Theme.card-hover : transparent;
-    border-radius: Theme.radius;
+    background: touch.pressed && root.clickable ? Theme.control-pressed
+        : touch.has-hover && root.clickable ? Theme.card-hover : transparent;
+    animate background { duration: Theme.fast; }
     HorizontalLayout {
         padding-left: root.sub ? 56px : 16px;
         padding-right: 16px;
@@ -69,6 +89,7 @@ component Row inherits Rectangle {
         if !root.sub: Glyph {
             width: 24px;
             text: root.icon;
+            color: root.enabled ? Theme.text : Theme.disabled;
         }
         VerticalLayout {
             alignment: center;
@@ -76,13 +97,13 @@ component Row inherits Rectangle {
             Text {
                 text: root.title;
                 font-size: 14px;
-                color: Theme.text;
+                color: root.enabled ? Theme.text : Theme.disabled;
                 wrap: word-wrap;
             }
             if root.description != "": Text {
                 text: root.description;
                 font-size: 12px;
-                color: Theme.secondary;
+                color: root.enabled ? Theme.secondary : Theme.disabled;
                 wrap: word-wrap;
             }
         }
@@ -111,7 +132,7 @@ component Toggle inherits HorizontalLayout {
     Text {
         vertical-alignment: center;
         text: root.checked ? "On" : "Off";
-        color: root.enabled ? Theme.text : Theme.secondary;
+        color: root.enabled ? Theme.text : Theme.disabled;
     }
     Switch {
         enabled: root.enabled;
@@ -126,6 +147,7 @@ component ValueSlider inherits HorizontalLayout {
     in property <float> minimum;
     in property <float> maximum;
     in property <string> text;
+    in property <bool> enabled: true;
     in-out property <float> value;
     callback edited();
     spacing: 12px;
@@ -135,10 +157,11 @@ component ValueSlider inherits HorizontalLayout {
         vertical-alignment: center;
         horizontal-alignment: right;
         text: root.text;
-        color: Theme.secondary;
+        color: root.enabled ? Theme.secondary : Theme.disabled;
     }
     Slider {
         width: 180px;
+        enabled: root.enabled;
         minimum: root.minimum;
         maximum: root.maximum;
         value <=> root.value;
@@ -148,9 +171,142 @@ component ValueSlider inherits HorizontalLayout {
     }
 }
 
-component Choice inherits ComboBox {
+// WinUI ComboBox: rounded box, chevron, and a list that opens over the box
+// with the selected entry marked by an accent pill. No focus rectangle after
+// mouse clicks.
+component Dropdown inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    callback selected(string);
+    property <length> item-height: 36px;
+    // Short lists open over the box like WinUI; long lists open below it and scroll.
+    property <bool> long-list: root.model.length > 10;
     width: 240px;
-    max-height: 32px;
+    height: 32px;
+    border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: Theme.control-stroke;
+    background: !root.enabled ? Theme.control-pressed
+        : touch.pressed ? Theme.control-pressed
+        : touch.has-hover ? Theme.control-hover : Theme.control;
+    animate background { duration: Theme.fast; }
+    accessible-role: combobox;
+    accessible-value: root.model[root.current-index];
+
+    // Slightly lighter bottom edge, like WinUI controls.
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        x: Theme.control-radius;
+        width: parent.width - 2 * Theme.control-radius;
+        background: Theme.control-stroke-bottom;
+    }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 12px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            text: root.model[root.current-index];
+            color: root.enabled ? Theme.text : Theme.disabled;
+        }
+        Glyph {
+            width: 12px;
+            font-size: 12px;
+            text: "\u{E70D}";
+            color: root.enabled ? Theme.secondary : Theme.disabled;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: -4px;
+        y: root.long-list ? root.height + 4px : -root.current-index * root.item-height - 6px;
+        width: root.width + 8px;
+        height: min(root.model.length, 10) * root.item-height + 8px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        panel := Rectangle {
+            // Opening animation: fade in while sliding into place.
+            property <float> reveal: 0;
+            init => {
+                self.reveal = 1;
+            }
+            animate reveal {
+                duration: Theme.normal;
+                easing: cubic-bezier(0.0, 0.0, 0.0, 1.0);
+            }
+            y: (1 - self.reveal) * -6px;
+            opacity: self.reveal;
+            background: Theme.flyout;
+            border-radius: Theme.overlay-radius;
+            border-width: 1px;
+            border-color: Theme.flyout-stroke;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000050;
+
+            ScrollView {
+                x: 0px;
+                y: 4px;
+                width: parent.width;
+                height: parent.height - 8px;
+                content-height: root.model.length * root.item-height;
+                content-y: root.long-list
+                    ? max(min(0px, -(root.current-index - 4) * root.item-height), self.visible-height - self.content-height)
+                    : 0px;
+                for item[index] in root.model: Rectangle {
+                    y: index * root.item-height;
+                    height: root.item-height;
+                    width: parent.width;
+                    pill := Rectangle {
+                        x: 4px;
+                        y: 2px;
+                        width: parent.width - 8px;
+                        height: parent.height - 4px;
+                        border-radius: Theme.control-radius;
+                        background: item-touch.pressed ? Theme.control-pressed
+                            : item-touch.has-hover || index == root.current-index ? Theme.item-hover : transparent;
+                        animate background { duration: Theme.fast; }
+                        if index == root.current-index: Rectangle {
+                            x: 0px;
+                            y: (parent.height - 16px) / 2;
+                            width: 3px;
+                            height: 16px;
+                            border-radius: 1.5px;
+                            background: Palette.accent-background;
+                        }
+                        Text {
+                            x: 12px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            text: item;
+                            color: Theme.text;
+                        }
+                    }
+                    item-touch := TouchArea {
+                        clicked => {
+                            root.current-index = index;
+                            root.selected(item);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 component Link inherits Text {
@@ -158,6 +314,7 @@ component Link inherits Text {
     callback open(string);
     font-size: 14px;
     color: area.has-hover ? Palette.accent-background.brighter(20%) : Palette.accent-background;
+    animate color { duration: Theme.fast; }
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -209,7 +366,8 @@ export component SettingsWindow inherits Window {
     preferred-height: 720px;
     min-width: 500px;
     min-height: 400px;
-    background: Theme.background;
+    // Transparent, so that the Mica backdrop shows through.
+    background: transparent;
 
     ScrollView {
         VerticalLayout {
@@ -233,8 +391,8 @@ export component SettingsWindow inherits Window {
             }
 
             if !root.connected: Rectangle {
-                background: Theme.warning-background;
-                border-radius: Theme.radius;
+                background: Theme.warning;
+                border-radius: Theme.card-radius;
                 HorizontalLayout {
                     padding: 14px;
                     spacing: 12px;
@@ -260,7 +418,7 @@ export component SettingsWindow inherits Window {
                     icon: "\u{E767}";
                     title: "Volume keys control";
                     description: "What the media volume keys change";
-                    Choice {
+                    Dropdown {
                         model: ["Focused app", "Mix", "Channel", "Device"];
                         current-index <=> root.mode;
                         selected => {
@@ -274,7 +432,7 @@ export component SettingsWindow inherits Window {
                 if root.mode == 0 || root.mode == 1: Row {
                     sub: true;
                     title: root.mode == 0 ? "Mix of the focused app" : "Mix";
-                    Choice {
+                    Dropdown {
                         model: root.mixes;
                         current-index <=> root.mix;
                         selected => {
@@ -286,7 +444,7 @@ export component SettingsWindow inherits Window {
                 if root.mode == 2: Row {
                     sub: true;
                     title: "Channel";
-                    Choice {
+                    Dropdown {
                         model: root.channels;
                         current-index <=> root.channel;
                         selected => {
@@ -300,7 +458,7 @@ export component SettingsWindow inherits Window {
                 if root.mode == 2: Row {
                     sub: true;
                     title: "Slider";
-                    Choice {
+                    Dropdown {
                         model: root.channel-levels;
                         current-index <=> root.channel-level;
                         selected => {
@@ -312,7 +470,7 @@ export component SettingsWindow inherits Window {
                 if root.mode == 3: Row {
                     sub: true;
                     title: "Device";
-                    Choice {
+                    Dropdown {
                         model: root.devices;
                         current-index <=> root.device;
                         selected => {
@@ -364,11 +522,12 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if root.overlay-enabled: Card {
+            Card {
                 Row {
                     icon: "\u{E790}";
                     title: "Appearance";
                     description: "Name, size, font and display time";
+                    enabled: root.overlay-enabled;
                     clickable: true;
                     clicked => {
                         root.appearance-open = !root.appearance-open;
@@ -376,97 +535,130 @@ export component SettingsWindow inherits Window {
                     Glyph {
                         width: 24px;
                         font-size: 12px;
-                        text: root.appearance-open ? "\u{E70E}" : "\u{E70D}";
-                    }
-                }
-
-                if root.appearance-open: Divider { }
-
-                if root.appearance-open: Row {
-                    sub: true;
-                    title: "Show name";
-                    Toggle {
-                        checked <=> root.show-name;
-                        toggled => {
-                            root.changed();
+                        text: "\u{E70D}";
+                        color: Theme.secondary;
+                        transform-rotation: root.appearance-open ? 180deg : 0deg;
+                        animate transform-rotation {
+                            duration: Theme.normal;
+                            easing: ease-in-out;
                         }
                     }
                 }
 
-                if root.appearance-open: Divider { }
-
-                if root.appearance-open: Row {
-                    sub: true;
-                    title: "Size";
-                    ValueSlider {
-                        minimum: 0.5;
-                        maximum: 2;
-                        value <=> root.overlay-scale;
-                        text: "\{round(root.overlay-scale * 100)} %";
-                        edited => {
-                            root.changed();
-                        }
+                // Expander body: slides open and closed.
+                Rectangle {
+                    clip: true;
+                    height: root.appearance-open ? appearance.preferred-height : 0px;
+                    animate height {
+                        duration: Theme.slow;
+                        easing: cubic-bezier(0.0, 0.0, 0.0, 1.0);
                     }
-                }
 
-                if root.appearance-open: Divider { }
+                    appearance := VerticalLayout {
+                        y: 0px;
+                        height: self.preferred-height;
 
-                if root.appearance-open: Row {
-                    sub: true;
-                    title: "Icon size";
-                    ValueSlider {
-                        minimum: 0.5;
-                        maximum: 1.5;
-                        value <=> root.icon-scale;
-                        text: "\{round(root.icon-scale * 100)} %";
-                        edited => {
-                            root.changed();
+                        Divider { }
+
+                        Row {
+                            sub: true;
+                            title: "Show name";
+                            enabled: root.overlay-enabled;
+                            Toggle {
+                                enabled: root.overlay-enabled;
+                                checked <=> root.show-name;
+                                toggled => {
+                                    root.changed();
+                                }
+                            }
                         }
-                    }
-                }
 
-                if root.appearance-open: Divider { }
+                        Divider { }
 
-                if root.appearance-open: Row {
-                    sub: true;
-                    title: "Text size";
-                    ValueSlider {
-                        minimum: 0.5;
-                        maximum: 1.5;
-                        value <=> root.text-scale;
-                        text: "\{round(root.text-scale * 100)} %";
-                        edited => {
-                            root.changed();
+                        Row {
+                            sub: true;
+                            title: "Size";
+                            enabled: root.overlay-enabled;
+                            ValueSlider {
+                                enabled: root.overlay-enabled;
+                                minimum: 0.5;
+                                maximum: 2;
+                                value <=> root.overlay-scale;
+                                text: "\{round(root.overlay-scale * 100)} %";
+                                edited => {
+                                    root.changed();
+                                }
+                            }
                         }
-                    }
-                }
 
-                if root.appearance-open: Divider { }
+                        Divider { }
 
-                if root.appearance-open: Row {
-                    sub: true;
-                    title: "Font";
-                    Choice {
-                        model: root.fonts;
-                        current-index <=> root.font;
-                        selected => {
-                            root.changed();
+                        Row {
+                            sub: true;
+                            title: "Icon size";
+                            enabled: root.overlay-enabled;
+                            ValueSlider {
+                                enabled: root.overlay-enabled;
+                                minimum: 0.5;
+                                maximum: 1.5;
+                                value <=> root.icon-scale;
+                                text: "\{round(root.icon-scale * 100)} %";
+                                edited => {
+                                    root.changed();
+                                }
+                            }
                         }
-                    }
-                }
 
-                if root.appearance-open: Divider { }
+                        Divider { }
 
-                if root.appearance-open: Row {
-                    sub: true;
-                    title: "Display time";
-                    ValueSlider {
-                        minimum: 0.5;
-                        maximum: 10;
-                        value <=> root.hide-after;
-                        text: "\{round(root.hide-after * 10) / 10} s";
-                        edited => {
-                            root.changed();
+                        Row {
+                            sub: true;
+                            title: "Text size";
+                            enabled: root.overlay-enabled;
+                            ValueSlider {
+                                enabled: root.overlay-enabled;
+                                minimum: 0.5;
+                                maximum: 1.5;
+                                value <=> root.text-scale;
+                                text: "\{round(root.text-scale * 100)} %";
+                                edited => {
+                                    root.changed();
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Row {
+                            sub: true;
+                            title: "Font";
+                            enabled: root.overlay-enabled;
+                            Dropdown {
+                                enabled: root.overlay-enabled;
+                                model: root.fonts;
+                                current-index <=> root.font;
+                                selected => {
+                                    root.changed();
+                                }
+                            }
+                        }
+
+                        Divider { }
+
+                        Row {
+                            sub: true;
+                            title: "Display time";
+                            enabled: root.overlay-enabled;
+                            ValueSlider {
+                                enabled: root.overlay-enabled;
+                                minimum: 0.5;
+                                maximum: 10;
+                                value <=> root.hide-after;
+                                text: "\{round(root.hide-after * 10) / 10} s";
+                                edited => {
+                                    root.changed();
+                                }
+                            }
                         }
                     }
                 }

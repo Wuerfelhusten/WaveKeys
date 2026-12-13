@@ -20,7 +20,7 @@ slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
     "accessibility",
     "backend-winit",
-    "renderer-software",
+    "renderer-femtovg",
     "raw-window-handle-06",
 ] }
 tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }

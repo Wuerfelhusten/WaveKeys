@@ -3,6 +3,7 @@
 //! Thin, safe wrappers around the Windows APIs WaveKeys needs.
 
 pub mod autostart;
+pub mod backdrop;
 pub mod focus;
 pub mod fonts;
 pub mod hook;
