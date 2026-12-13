@@ -1,2 +1,3 @@
 @echo off
-cargo build --workspace --target-dir build\cargo
+rem Builds the release executable into %CARGO_TARGET_DIR%\release (or .\target\release).
+cargo build --release --locked -p wavekeys
