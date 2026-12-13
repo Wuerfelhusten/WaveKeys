@@ -7,12 +7,11 @@
 use std::{cmp::Ordering, fmt, str::FromStr};
 
 /// A parsed version. Equal versions may have been written differently, e.g.
-/// `2.0.0-rc.1` and `v2.0.0rc1`.
+/// `2.0.0-rc.1` and `v2.0.0rc1`; it is always shown in the first form.
 #[derive(Clone, Debug)]
 pub struct Version {
     core: [u32; 3],
     stage: Stage,
-    text: String,
 }
 
 /// Pre-release stage; the derived order is the release order.
@@ -88,17 +87,26 @@ impl FromStr for Version {
                 _ => return Err(invalid()),
             }
         };
-        Ok(Self {
-            core,
-            stage,
-            text: text.to_owned(),
-        })
+        Ok(Self { core, stage })
     }
 }
 
 impl fmt::Display for Version {
+    /// `2.0.0`, `2.0.0-rc.5`, `2.1.0-beta` (a stage without number).
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.text)
+        let [major, minor, patch] = self.core;
+        write!(formatter, "{major}.{minor}.{patch}")?;
+        let (name, number) = match self.stage {
+            Stage::Alpha(number) => ("alpha", number),
+            Stage::Beta(number) => ("beta", number),
+            Stage::Rc(number) => ("rc", number),
+            Stage::Final => return Ok(()),
+        };
+        write!(formatter, "-{name}")?;
+        if number > 0 {
+            write!(formatter, ".{number}")?;
+        }
+        Ok(())
     }
 }
 
@@ -163,8 +171,17 @@ mod tests {
     }
 
     #[test]
-    fn text_keeps_the_tag_spelling_without_prefix() {
-        assert_eq!(v("v2.0.0-rc.1").to_string(), "2.0.0-rc.1");
+    fn versions_are_shown_in_one_spelling() {
+        for (tag, shown) in [
+            ("v2.0.0-rc.1", "2.0.0-rc.1"),
+            ("v2.0.0rc5", "2.0.0-rc.5"),
+            ("2.1.0_BETA2", "2.1.0-beta.2"),
+            ("v2.1.0-alpha", "2.1.0-alpha"),
+            ("2.0", "2.0.0"),
+            ("v2.0.0+build.7", "2.0.0"),
+        ] {
+            assert_eq!(v(tag).to_string(), shown, "{tag}");
+        }
     }
 
     #[test]
