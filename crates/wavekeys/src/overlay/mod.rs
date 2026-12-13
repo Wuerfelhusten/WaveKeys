@@ -86,6 +86,14 @@ impl Overlay {
         Ok(overlay)
     }
 
+    /// Uses a new accent color, e.g. after the user changed it in Windows.
+    pub fn set_accent(&mut self, accent: Rgb) {
+        if self.accent != accent {
+            self.accent = accent;
+            self.redraw();
+        }
+    }
+
     /// Shows `feedback` and hides it after the configured time. Flies in on
     /// the monitor under the cursor, or updates in place if already visible.
     pub fn show(&mut self, feedback: &Feedback, config: &OverlayConfig) {

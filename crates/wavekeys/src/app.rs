@@ -23,6 +23,7 @@ use wavekeys_core::Config;
 
 pub fn run() -> anyhow::Result<()> {
     platform::init_com();
+    select_ui_backend()?;
     let (commands_tx, mut commands) = mpsc::unbounded_channel();
     let activate = commands_tx.clone();
     let _instance = match instance::acquire(move || {
@@ -50,8 +51,26 @@ pub fn run() -> anyhow::Result<()> {
     let _foreground = focus::watch(backend.foreground)?;
 
     let overlay = Overlay::new(theme::accent_for_dark_mode(), backend.actions.clone())?;
-    let settings = Settings::new(backend.config, Rc::clone(&overlay))?;
+    let settings = Settings::new(backend.config, Rc::clone(&overlay));
     let tray = Rc::new(Tray::create(commands_tx)?);
+
+    // Follow accent color and theme changes live.
+    let (colors_tx, mut colors) = mpsc::unbounded_channel();
+    let _color_watcher = theme::ColorWatcher::new(move || {
+        let _ = colors_tx.send(());
+    })
+    .inspect_err(|error| warn!(%error, "accent color changes are not followed"))
+    .ok();
+    let (ui_overlay, ui_settings) = (Rc::clone(&overlay), Rc::clone(&settings));
+    slint::spawn_local(async move {
+        while colors.recv().await.is_some() {
+            ui_overlay
+                .borrow_mut()
+                .set_accent(theme::accent_for_dark_mode());
+            ui_settings.refresh_colors();
+        }
+    })
+    .context("start the color handler")?;
 
     let (ui_settings, ui_tray) = (Rc::clone(&settings), Rc::clone(&tray));
     slint::spawn_local(async move {
@@ -92,4 +111,19 @@ pub fn run() -> anyhow::Result<()> {
     slint::run_event_loop_until_quit().context("run the UI event loop")?;
     info!("WaveKeys stopped");
     Ok(())
+}
+
+/// Slint on winit with the OpenGL renderer, which supports the transparent
+/// windows Mica needs. Mica is requested when a window is created, so it is in
+/// place before the window first appears instead of fading in seconds later.
+fn select_ui_backend() -> anyhow::Result<()> {
+    use slint::winit_030::winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    slint::BackendSelector::new()
+        .backend_name("winit".to_owned())
+        .renderer_name("femtovg".to_owned())
+        .with_winit_window_attributes_hook(|attributes| {
+            attributes.with_system_backdrop(BackdropType::MainWindow)
+        })
+        .select()
+        .context("initialize the UI backend")
 }

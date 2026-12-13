@@ -4,10 +4,10 @@
 // Mica window background, translucent cards, controls on the right, indented
 // sub-rows, an animated expander and a WinUI-like drop-down.
 
-import { Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 
 // WinUI 3 theme resources for content on Mica.
-global Theme {
+export global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     out property <color> text: dark ? #ffffff : #000000e4;
     out property <color> secondary: dark ? #ffffffc5 : #0000009e;
@@ -32,6 +32,17 @@ global Theme {
     out property <color> flyout-stroke: dark ? #00000033 : #0000000f;
     out property <color> item-hover: dark ? #ffffff0f : #00000009;
     out property <color> warning: dark ? #433519 : #fff4ce;
+    // AccentFillColorDefault; set from Windows by the app and kept current.
+    in-out property <color> accent: dark ? #60cdff : #005fb8;
+    // TextOnAccentFillColorPrimary.
+    out property <color> on-accent: dark ? #000000 : #ffffff;
+    // ControlStrongStroke / ControlStrongFill: switch border, slider rail.
+    out property <color> strong-stroke: dark ? #ffffff8b : #00000072;
+    // ControlAltFillColorSecondary: switch background when off.
+    out property <color> control-alt: dark ? #00000019 : #00000006;
+    out property <color> disabled-fill: dark ? #ffffff28 : #00000037;
+    // ControlSolidFillColorDefault: slider thumb.
+    out property <color> thumb: dark ? #454545 : #ffffff;
     out property <length> card-radius: 7px;
     out property <length> control-radius: 5px;
     out property <length> overlay-radius: 8px;
@@ -126,6 +137,129 @@ component Row inherits Rectangle {
     }
 }
 
+// WinUI ToggleSwitch: 40 x 20, knob slides and grows on hover/press.
+component WinSwitch inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: root.checked ? 0px : 1px;
+    border-color: root.enabled ? Theme.strong-stroke : Theme.disabled-fill;
+    background: !root.enabled ? (root.checked ? Theme.disabled-fill : transparent)
+        : root.checked ? (touch.has-hover ? Theme.accent.with-alpha(0.9) : Theme.accent)
+        : touch.pressed ? Theme.control-pressed
+        : touch.has-hover ? Theme.control-hover : Theme.control-alt;
+    animate background { duration: Theme.fast; }
+    accessible-role: switch;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        touch.clicked();
+    }
+
+    knob := Rectangle {
+        property <length> size: touch.pressed || touch.has-hover ? 14px : 12px;
+        width: touch.pressed ? self.size + 3px : self.size;
+        height: self.size;
+        x: (root.checked ? 30px : 10px) - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: root.checked ? (root.enabled ? Theme.on-accent : Theme.disabled)
+            : root.enabled ? Theme.secondary : Theme.disabled;
+        animate x, width, height {
+            duration: Theme.normal;
+            easing: cubic-bezier(0.0, 0.0, 0.0, 1.0);
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+// WinUI Slider: 4 px rail, filled part in the accent color, 20 px thumb whose
+// accent core grows on hover and shrinks while dragging.
+component WinSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback changed(float);
+    property <length> thumb: 20px;
+    property <float> fraction: max(0, min(1, (root.value - root.minimum) / (root.maximum - root.minimum)));
+    height: 32px;
+    accessible-role: slider;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+
+    rail := Rectangle {
+        x: root.thumb / 2;
+        width: root.width - root.thumb;
+        y: (root.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.strong-stroke : Theme.disabled-fill;
+    }
+
+    Rectangle {
+        x: rail.x;
+        y: rail.y;
+        width: rail.width * root.fraction;
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? Theme.accent : Theme.disabled;
+    }
+
+    Rectangle {
+        x: rail.width * root.fraction;
+        y: (root.height - root.thumb) / 2;
+        width: root.thumb;
+        height: root.thumb;
+        border-radius: root.thumb / 2;
+        background: Theme.thumb;
+        border-width: 1px;
+        border-color: Theme.control-stroke-top;
+
+        core := Rectangle {
+            width: !root.enabled ? 12px : touch.pressed ? 10px : touch.has-hover ? 14px : 12px;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: root.enabled ? Theme.accent : Theme.disabled;
+            animate width {
+                duration: Theme.fast;
+                easing: ease-out;
+            }
+        }
+    }
+
+    function set-from(x: length) {
+        root.value = max(0, min(1, (x - root.thumb / 2) / rail.width)) * (root.maximum - root.minimum) + root.minimum;
+        root.changed(root.value);
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.set-from(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-from(self.mouse-x);
+            }
+        }
+    }
+}
+
 // "On"/"Off" label and switch, as in Windows Settings.
 component Toggle inherits HorizontalLayout {
     in-out property <bool> checked;
@@ -138,7 +272,7 @@ component Toggle inherits HorizontalLayout {
         text: root.checked ? "On" : "Off";
         color: root.enabled ? Theme.text : Theme.disabled;
     }
-    Switch {
+    WinSwitch {
         enabled: root.enabled;
         checked <=> root.checked;
         toggled => {
@@ -163,7 +297,7 @@ component ValueSlider inherits HorizontalLayout {
         text: root.text;
         color: root.enabled ? Theme.secondary : Theme.disabled;
     }
-    Slider {
+    WinSlider {
         width: 180px;
         enabled: root.enabled;
         minimum: root.minimum;
@@ -290,7 +424,7 @@ component Dropdown inherits Rectangle {
                             width: 3px;
                             height: 16px;
                             border-radius: 1.5px;
-                            background: Palette.accent-background;
+                            background: Theme.accent;
                         }
                         Text {
                             x: 12px;
@@ -420,7 +554,6 @@ export component SettingsWindow inherits Window {
     callback open-url(string);
 
     property <bool> appearance-open;
-
     title: "WaveKeys";
     icon: @image-url("../assets/wavekeys.svg");
     default-font-family: "Segoe UI Variable Text";
@@ -429,7 +562,8 @@ export component SettingsWindow inherits Window {
     preferred-height: 720px;
     min-width: 500px;
     min-height: 400px;
-    // Transparent, so that the Mica backdrop shows through.
+    // Transparent, so that the Mica backdrop shows through. DWM draws the
+    // solid inactive color itself; fading our own would flash light.
     background: transparent;
 
     ScrollView {

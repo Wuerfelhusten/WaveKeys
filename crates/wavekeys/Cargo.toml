@@ -22,6 +22,7 @@ slint = { version = "1.19.1", default-features = false, features = [
     "backend-winit",
     "renderer-femtovg",
     "raw-window-handle-06",
+    "unstable-winit-030",
 ] }
 tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }
 tracing.workspace = true

@@ -13,7 +13,7 @@ mod ui {
     slint::include_modules!();
 }
 
-use self::ui::SettingsWindow;
+use self::ui::{SettingsWindow, Theme};
 use crate::{
     backend::Connection,
     overlay::{Monitor, Overlay},
@@ -49,7 +49,10 @@ const NOTHING_LABEL: &str = "Not available";
 
 /// The settings window and the configuration it edits.
 pub struct Settings {
-    window: SettingsWindow,
+    this: Weak<Settings>,
+    /// Exists only while the window is open: an idle tray app keeps no
+    /// window or graphics driver loaded.
+    window: RefCell<Option<SettingsWindow>>,
     overlay: Rc<RefCell<Overlay>>,
     config_tx: watch::Sender<Config>,
     save_timer: Timer,
@@ -72,24 +75,37 @@ struct State {
 }
 
 impl Settings {
-    /// Creates the (hidden) window. `config_tx` holds the current settings and
-    /// receives every change.
-    pub fn new(
-        config_tx: watch::Sender<Config>,
-        overlay: Rc<RefCell<Overlay>>,
-    ) -> anyhow::Result<Rc<Self>> {
-        let window = SettingsWindow::new()?;
-        window.set_version(env!("CARGO_PKG_VERSION").into());
-        let settings = Rc::new(Self {
-            window,
+    /// Creates the settings controller; the window itself is created when it
+    /// opens. `config_tx` holds the current settings and receives every change.
+    pub fn new(config_tx: watch::Sender<Config>, overlay: Rc<RefCell<Overlay>>) -> Rc<Self> {
+        Rc::new_cyclic(|this| Self {
+            this: this.clone(),
+            window: RefCell::new(None),
             overlay,
             config_tx,
             save_timer: Timer::default(),
             visible: Cell::new(false),
             state: RefCell::default(),
-        });
-        settings.connect_callbacks();
-        Ok(settings)
+        })
+    }
+
+    fn window(&self) -> Option<SettingsWindow> {
+        self.window
+            .borrow()
+            .as_ref()
+            .map(ComponentHandle::clone_strong)
+    }
+
+    fn create_window(&self) -> anyhow::Result<SettingsWindow> {
+        if let Some(window) = self.window() {
+            return Ok(window);
+        }
+        let window = SettingsWindow::new()?;
+        window.set_version(env!("CARGO_PKG_VERSION").into());
+        apply_accent(&window);
+        self.connect_callbacks(&window);
+        *self.window.borrow_mut() = Some(window.clone_strong());
+        Ok(window)
     }
 
     /// Current overlay settings.
@@ -99,8 +115,15 @@ impl Settings {
 
     /// Shows the window in front of other windows.
     pub fn show(&self) {
+        let window = match self.create_window() {
+            Ok(window) => window,
+            Err(error) => {
+                warn!(%error, "could not create the settings window");
+                return;
+            }
+        };
         self.load();
-        if let Err(error) = self.window.show() {
+        if let Err(error) = window.show() {
             warn!(%error, "could not show the settings window");
             return;
         }
@@ -116,22 +139,33 @@ impl Settings {
         self.update_preview();
     }
 
+    /// Applies a changed accent color or app theme to the open window.
+    pub fn refresh_colors(&self) {
+        let Some(window) = self.window() else { return };
+        apply_accent(&window);
+        if let Some(handle) = self.hwnd() {
+            backdrop::apply_mica(handle, theme::apps_use_dark_mode());
+        }
+    }
+
     /// Updates the selectable mixes, channels and outputs.
     pub fn set_connection(&self, connection: Connection) {
         self.state.borrow_mut().connection = connection;
-        self.load_lists();
+        if self.window.borrow().is_some() {
+            self.load_lists();
+        }
     }
 
-    fn connect_callbacks(self: &Rc<Self>) {
-        let this = Rc::downgrade(self);
-        self.window.on_changed(move || upgrade(&this, Self::read));
-        let this = Rc::downgrade(self);
-        self.window.on_autostart_toggled(move |enabled| {
+    fn connect_callbacks(&self, window: &SettingsWindow) {
+        let this = self.this.clone();
+        window.on_changed(move || upgrade(&this, Self::read));
+        let this = self.this.clone();
+        window.on_autostart_toggled(move |enabled| {
             upgrade(&this, |settings| settings.set_autostart(enabled));
         });
-        self.window.on_open_url(|url| shell::open(&url));
-        let this = Rc::downgrade(self);
-        self.window.window().on_close_requested(move || {
+        window.on_open_url(|url| shell::open(&url));
+        let this = self.this.clone();
+        window.window().on_close_requested(move || {
             upgrade(&this, Self::closed);
             CloseRequestResponse::HideWindow
         });
@@ -140,7 +174,8 @@ impl Settings {
     /// Copies the settings into the window.
     fn load(&self) {
         let config = self.config_tx.borrow().clone();
-        let window = &self.window;
+        let Some(window) = self.window() else { return };
+        let window = &window;
         window.set_mode(index_of(&ControlScope::ALL, &config.control_scope));
         window.set_step(config.step_percent);
         let overlay = &config.overlay;
@@ -170,7 +205,8 @@ impl Settings {
         let config = self.config_tx.borrow().clone();
         let mut state = self.state.borrow_mut();
         let connection = &state.connection;
-        let window = &self.window;
+        let Some(window) = self.window() else { return };
+        let window = &window;
         window.set_connected(connection.connected);
 
         // Without a stored mix, preselect the one the fallback kind resolves to.
@@ -240,7 +276,8 @@ impl Settings {
 
     /// Reads the window into the settings.
     fn read(&self) {
-        let window = &self.window;
+        let Some(window) = self.window() else { return };
+        let window = &window;
         let state = self.state.borrow();
         let mut config = self.config_tx.borrow().clone();
         config.control_scope = usize::try_from(window.get_mode())
@@ -304,7 +341,9 @@ impl Settings {
     fn set_autostart(&self, enabled: bool) {
         if let Err(error) = autostart::set(enabled) {
             warn!(%error, "could not change autostart");
-            self.window.set_autostart(autostart::is_enabled());
+            if let Some(window) = self.window() {
+                window.set_autostart(autostart::is_enabled());
+            }
         }
     }
 
@@ -315,6 +354,16 @@ impl Settings {
             self.save_timer.stop();
             save(&self.config_tx.borrow());
         }
+        // Release the window and its graphics resources once this close event
+        // is handled; it is created again on the next open.
+        let this = self.this.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            upgrade(&this, |settings| {
+                if !settings.visible.get() {
+                    settings.window.borrow_mut().take();
+                }
+            });
+        });
     }
 
     fn update_preview(&self) {
@@ -340,12 +389,21 @@ impl Settings {
     }
 
     fn hwnd(&self) -> Option<HWND> {
-        let handle = self.window.window().window_handle();
+        let window = self.window()?;
+        let handle = window.window().window_handle();
         match handle.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
             _ => None,
         }
     }
+}
+
+/// Sets the WinUI accent color (`AccentFillColorDefault`) for the window.
+fn apply_accent(window: &SettingsWindow) {
+    let theme::Rgb(r, g, b) = theme::accent();
+    window
+        .global::<Theme<'_>>()
+        .set_accent(slint::Color::from_rgb_u8(r, g, b));
 }
 
 /// Moves `window` to the middle of the work area of the monitor under the cursor.

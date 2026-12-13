@@ -1,1 +1,1 @@
-doc-valid-idents = ["WaveKeys", "WaveLink", "DirectComposition", "DirectWrite", "Direct2D", "..", "WebSocket", "JSON-RPC"]
+doc-valid-idents = ["WaveKeys", "WinUI", "WaveLink", "DirectComposition", "DirectWrite", "Direct2D", "..", "WebSocket", "JSON-RPC"]
