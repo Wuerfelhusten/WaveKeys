@@ -12,7 +12,10 @@
 //! Showing and hiding fly the whole tree up and down while fading, on the
 //! compositor thread, without waking this process.
 
-use super::layout::{Layout, Point, Rect};
+use super::{
+    layout::{Layout, Point, Rect},
+    material::{self, Material},
+};
 use crate::platform::{
     theme::{self, Rgb},
     wide,
@@ -100,14 +103,6 @@ const TEXT: D2D1_COLOR_F = color(255, 255, 255, 1.0);
 const RAIL: D2D1_COLOR_F = color(255, 255, 255, 0.545);
 /// The dark hairline around the flyout.
 const BORDER: D2D1_COLOR_F = color(0, 0, 0, 0.25);
-/// Dark Mica tint over the blurred wallpaper; the opacity was fitted to
-/// screenshots of the Windows flyout.
-const MICA_TINT: Color = Color {
-    A: 133,
-    R: 32,
-    G: 32,
-    B: 32,
-};
 /// Mica's fallback without the wallpaper brush (Windows 10, transparency
 /// effects off).
 const MICA_FALLBACK: Color = Color {
@@ -207,39 +202,15 @@ impl Renderer {
             shadow_visual.SetBrush(&shadow)?;
             layers.InsertAtTop(&shadow_visual)?;
 
-            // Card: wallpaper and tint, clipped to the rounded card.
+            // Card: Mica from the blurred wallpaper, clipped to the rounded card.
             let card = compositor.CreateContainerVisual()?;
             layers.InsertAtTop(&card)?;
             let outline = compositor.CreateRoundedRectangleGeometry()?;
             card.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
-            // Without transparency effects Windows draws the flyout opaque, too.
-            let blurred = if theme::transparency_enabled() {
-                compositor
-                    .TryCreateBlurredWallpaperBackdropBrush()
-                    .inspect_err(|error| {
-                        tracing::warn!(%error, "no blurred wallpaper; the overlay is opaque");
-                    })
-                    .ok()
-            } else {
-                tracing::info!("transparency effects are off; the overlay is opaque");
-                None
-            };
-            if blurred.is_some() {
-                tracing::info!("overlay background: blurred wallpaper (Mica)");
-            }
-            let wallpaper: CompositionBrush = match blurred {
-                Some(wallpaper) => wallpaper.cast()?,
-                None => compositor
-                    .CreateColorBrushWithColor(MICA_FALLBACK)?
-                    .cast()?,
-            };
-            let tint: CompositionBrush = compositor.CreateColorBrushWithColor(MICA_TINT)?.cast()?;
-            for source in [wallpaper, tint] {
-                let visual = compositor.CreateSpriteVisual()?;
-                visual.SetRelativeSizeAdjustment(full)?;
-                visual.SetBrush(&source)?;
-                card.Children()?.InsertAtTop(&visual)?;
-            }
+            let backdrop = compositor.CreateSpriteVisual()?;
+            backdrop.SetRelativeSizeAdjustment(full)?;
+            backdrop.SetBrush(&card_background(&compositor)?)?;
+            card.Children()?.InsertAtTop(&backdrop)?;
 
             let content_brush = compositor.CreateSurfaceBrush()?;
             let content_visual = compositor.CreateSpriteVisual()?;
@@ -831,6 +802,45 @@ impl Layer {
         Self {
             brush,
             surface: None,
+        }
+    }
+}
+
+/// The card's background, like the Windows flyout: Acrylic of what is behind
+/// the overlay. Falls back to Mica from the blurred wallpaper, then to the
+/// opaque color, which Windows also uses without transparency effects.
+fn card_background(compositor: &Compositor) -> Result<CompositionBrush> {
+    let opaque = || -> Result<CompositionBrush> {
+        compositor.CreateColorBrushWithColor(MICA_FALLBACK)?.cast()
+    };
+    if !theme::transparency_enabled() {
+        tracing::info!("transparency effects are off; the overlay is opaque");
+        return opaque();
+    }
+    let with = |material: &Material, backdrop: Result<CompositionBrush>| {
+        backdrop.and_then(|backdrop| material.brush(compositor, &backdrop))
+    };
+    let behind = compositor
+        .CreateHostBackdropBrush()
+        .and_then(|brush| brush.cast());
+    match with(&material::FLYOUT_ACRYLIC, behind) {
+        Ok(brush) => {
+            tracing::info!("overlay background: Acrylic of what is behind it");
+            return brush.cast();
+        }
+        Err(error) => tracing::warn!(%error, "no Acrylic for the overlay; trying Mica"),
+    }
+    let wallpaper = compositor
+        .TryCreateBlurredWallpaperBackdropBrush()
+        .and_then(|brush| brush.cast());
+    match with(&material::DARK_MICA, wallpaper) {
+        Ok(brush) => {
+            tracing::info!("overlay background: Mica from the blurred wallpaper");
+            brush.cast()
+        }
+        Err(error) => {
+            tracing::warn!(%error, "no Mica for the overlay; it is opaque");
+            opaque()
         }
     }
 }

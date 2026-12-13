@@ -15,8 +15,8 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-                DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+                DWMWA_BORDER_COLOR, DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
             },
             Gdi::{
                 GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -151,6 +151,8 @@ impl OverlayWindow {
         // by the renderer, softer than the DWM window shadow.
         set_attribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND);
         set_attribute(handle, DWMWA_BORDER_COLOR, &NO_BORDER);
+        // Lets Composition read what is behind the window (Acrylic).
+        set_attribute(handle, DWMWA_USE_HOSTBACKDROPBRUSH, &1_u32);
         Ok(Self { handle })
     }
 

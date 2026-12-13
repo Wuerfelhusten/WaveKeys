@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.0-rc.5
+
+### Fixed
+
+- The volume overlay now looks like the Windows flyout over any background. The flyout is
+  not Mica but Acrylic of what is behind it; the overlay now blurs what is behind it the
+  same way, with the flyout's Acrylic, measured side by side with it. Before, it showed
+  the wallpaper with a dark tint and was too dark or too light depending on the wallpaper.
+  Without the content behind it, the overlay falls back to Mica from the wallpaper, then
+  to an opaque background.
+- An update took about 30 seconds when WaveKeys did not stop by itself before the
+  installer replaced it. WaveKeys now ends itself a few seconds after starting the
+  installer.
+
 ## 2.0.0-rc.4
 
 ### Fixed

@@ -39,6 +39,9 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 const CHECK_DELAY: Duration = Duration::from_secs(5);
 /// How long "Installing" shows before WaveKeys exits for the installer.
 const EXIT_DELAY: Duration = Duration::from_millis(800);
+/// How long a normal shutdown may take after [`EXIT_DELAY`] before the
+/// process ends anyway.
+const EXIT_GRACE: Duration = Duration::from_secs(3);
 const CHANGELOG_URL: &str = "https://github.com/Wuerfelhusten/WaveKeys/blob/master/CHANGELOG.md";
 /// Arguments for an unattended run of the Inno Setup installer.
 const SILENT_SETUP: [&str; 4] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"];
@@ -328,8 +331,18 @@ impl Updater {
             Ok(_) => {
                 self.set_stage(&dialog, Stage::Installing);
                 // The installer replaces this program and starts it again.
+                info!("exiting for the installer");
                 Timer::single_shot(EXIT_DELAY, || {
-                    let _ = slint::quit_event_loop();
+                    if let Err(error) = slint::quit_event_loop() {
+                        warn!(%error, "could not stop the event loop");
+                    }
+                });
+                // Waiting for the installer to close WaveKeys takes it about 30
+                // seconds; never let a stuck shutdown hold up the update.
+                spawn("update exit", || {
+                    thread::sleep(EXIT_DELAY + EXIT_GRACE);
+                    warn!("WaveKeys did not stop in time; exiting for the installer");
+                    std::process::exit(0);
                 });
             }
             Err(error) => {

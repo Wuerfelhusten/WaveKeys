@@ -5,6 +5,7 @@
 //! it, the slider can be dragged and a click on the speaker toggles mute.
 
 mod layout;
+mod material;
 mod renderer;
 mod window;
 
@@ -194,7 +195,7 @@ impl Overlay {
         );
         self.window.show_at(
             area.left + (area.right - area.left - card_width) / 2 - margin,
-            area.bottom - gap - card_height - margin,
+            area.bottom - gap - card_height - margin - test_offset(),
             width,
             height,
         );
@@ -333,4 +334,16 @@ impl Overlay {
         let _ = self.actions.send(Action::ToggleMute);
         self.redraw();
     }
+}
+
+/// Debug builds only: `WAVEKEYS_OVERLAY_OFFSET=<pixels>` moves the overlay up, so
+/// it can be compared side by side with the Windows flyout.
+fn test_offset() -> i32 {
+    if !cfg!(debug_assertions) {
+        return 0;
+    }
+    std::env::var("WAVEKEYS_OVERLAY_OFFSET")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }

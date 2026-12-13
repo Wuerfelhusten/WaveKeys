@@ -5719,7 +5719,7 @@ dependencies = [
 
 [[package]]
 name = "wavekeys"
-version = "2.0.0-rc.4"
+version = "2.0.0-rc.5"
 dependencies = [
  "anyhow",
  "base64",
@@ -5740,6 +5740,7 @@ dependencies = [
  "wavekeys-core",
  "wavelink",
  "windows 0.101.0",
+ "windows-core 0.101.0",
  "windows-future 0.101.0",
  "windows-numerics 0.101.0",
  "windows-registry",
@@ -5748,7 +5749,7 @@ dependencies = [
 
 [[package]]
 name = "wavekeys-core"
-version = "2.0.0-rc.4"
+version = "2.0.0-rc.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -5760,7 +5761,7 @@ dependencies = [
 
 [[package]]
 name = "wavelink"
-version = "2.0.0-rc.4"
+version = "2.0.0-rc.5"
 dependencies = [
  "futures-util",
  "serde",
