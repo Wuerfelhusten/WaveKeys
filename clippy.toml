@@ -1,0 +1,1 @@
+doc-valid-idents = ["WaveKeys", "WaveLink", "DirectComposition", "DirectWrite", "Direct2D", "..", "WebSocket", "JSON-RPC"]
