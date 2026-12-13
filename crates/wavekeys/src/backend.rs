@@ -1,0 +1,401 @@
+// Copyright (c) Modding Forge
+
+//! Wave Link connection, state mirror and key handling on a dedicated thread.
+
+use crate::platform::hook::Key;
+use anyhow::Context as _;
+use std::{
+    iter,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tokio::sync::{mpsc, watch};
+use tracing::{debug, info, warn};
+use wavekeys_core::{Action, Change, Config, Feedback, OutputTarget, Target, target::resolve};
+use wavelink::{Applied, Client, Notifications, Snapshot};
+
+const KEY_QUEUE: usize = 64;
+const RECONNECT_MIN: Duration = Duration::from_millis(500);
+const RECONNECT_MAX: Duration = Duration::from_secs(10);
+
+/// What the backend reports to the UI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Connection state or the available mixes and outputs changed.
+    Connection(Connection),
+    /// A change was applied; show it in the overlay.
+    Feedback(Feedback),
+}
+
+/// Connection state and what can be selected as target.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Connection {
+    /// Whether Wave Link is connected.
+    pub connected: bool,
+    /// Mix IDs and names.
+    pub mixes: Vec<(String, String)>,
+    /// Device outputs and display names.
+    pub outputs: Vec<(OutputTarget, String)>,
+}
+
+/// Inputs of the backend, owned by the UI thread.
+pub struct Handles {
+    /// Media key presses.
+    pub keys: mpsc::Sender<Key>,
+    /// Current settings.
+    pub config: watch::Sender<Config>,
+    /// Normalized executable name of the foreground window.
+    pub foreground: watch::Sender<Option<String>>,
+    /// Whether the user paused WaveKeys.
+    pub paused: watch::Sender<bool>,
+    /// Whether the keyboard hook should take over media keys.
+    pub key_gate: Arc<AtomicBool>,
+}
+
+/// Starts the backend thread.
+pub fn spawn(config: Config, events: mpsc::UnboundedSender<Event>) -> anyhow::Result<Handles> {
+    let (keys_tx, keys) = mpsc::channel(KEY_QUEUE);
+    let (config_tx, config) = watch::channel(config);
+    let (foreground_tx, foreground) = watch::channel(None);
+    let (paused_tx, paused) = watch::channel(false);
+    let key_gate = Arc::new(AtomicBool::new(false));
+    let backend = Backend {
+        config,
+        foreground,
+        paused,
+        keys,
+        key_gate: Arc::clone(&key_gate),
+        events,
+        published: None,
+    };
+    thread::Builder::new()
+        .name("wave-link".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build the backend runtime");
+            runtime.block_on(backend.run());
+        })
+        .context("start the backend thread")?;
+    Ok(Handles {
+        keys: keys_tx,
+        config: config_tx,
+        foreground: foreground_tx,
+        paused: paused_tx,
+        key_gate,
+    })
+}
+
+struct Backend {
+    config: watch::Receiver<Config>,
+    foreground: watch::Receiver<Option<String>>,
+    paused: watch::Receiver<bool>,
+    keys: mpsc::Receiver<Key>,
+    key_gate: Arc<AtomicBool>,
+    events: mpsc::UnboundedSender<Event>,
+    published: Option<Connection>,
+}
+
+/// A live connection with its state mirror.
+struct Link {
+    client: Client,
+    notifications: Notifications,
+    snapshot: Snapshot,
+}
+
+/// Why [`Backend::serve`] returned.
+enum Disconnect {
+    /// The connection failed; reconnect with backoff.
+    Lost,
+    /// Connection settings changed; reconnect right away.
+    Reconfigured,
+    /// The UI thread is gone.
+    Shutdown,
+}
+
+impl Backend {
+    async fn run(mut self) {
+        self.publish(None);
+        let mut attempt = 0;
+        loop {
+            match self.connect().await {
+                Ok(link) => {
+                    info!("connected to Wave Link");
+                    attempt = 0;
+                    match self.serve(link).await {
+                        Disconnect::Shutdown => return,
+                        Disconnect::Reconfigured => continue,
+                        Disconnect::Lost => info!("lost the connection to Wave Link"),
+                    }
+                }
+                Err(error) => debug!(%error, "Wave Link is not reachable"),
+            }
+            self.key_gate.store(false, Ordering::Relaxed);
+            self.publish(None);
+            let delay = RECONNECT_MIN
+                .saturating_mul(2_u32.saturating_pow(attempt))
+                .min(RECONNECT_MAX);
+            attempt = attempt.saturating_add(1);
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                changed = self.config.changed() => if changed.is_err() { return },
+            }
+        }
+    }
+
+    async fn connect(&self) -> wavelink::Result<Link> {
+        let (endpoint, timeout) = {
+            let config = self.config.borrow();
+            (
+                config.endpoint.clone(),
+                Duration::from_millis(config.rpc_timeout_ms),
+            )
+        };
+        let endpoint = if endpoint == "auto" {
+            wavelink::discover().await?
+        } else {
+            endpoint
+        };
+        let (client, notifications) = Client::connect(&endpoint, timeout).await?;
+        let snapshot = Snapshot::fetch(&client).await?;
+        Ok(Link {
+            client,
+            notifications,
+            snapshot,
+        })
+    }
+
+    async fn serve(&mut self, mut link: Link) -> Disconnect {
+        let connection_settings = self.connection_settings();
+        self.publish(Some(&link.snapshot));
+        self.update_gate(Some(&link.snapshot));
+        loop {
+            tokio::select! {
+                notification = link.notifications.recv() => {
+                    let Some(notification) = notification else { return Disconnect::Lost };
+                    match link.snapshot.apply(&notification) {
+                        Applied::State => self.publish(Some(&link.snapshot)),
+                        Applied::Focus | Applied::Ignored => {}
+                        Applied::Stale => {
+                            if link.refresh().await.is_err() {
+                                return Disconnect::Lost;
+                            }
+                            self.publish(Some(&link.snapshot));
+                        }
+                    }
+                }
+                key = self.keys.recv() => {
+                    let Some(key) = key else { return Disconnect::Shutdown };
+                    for action in coalesce(key, &mut self.keys) {
+                        if let Err(error) = self.perform(&mut link, action).await {
+                            warn!(%error, "could not change the volume");
+                            if is_transport(&error) {
+                                return Disconnect::Lost;
+                            }
+                            // A rejected request may mean the mirror is outdated.
+                            if link.refresh().await.is_err() {
+                                return Disconnect::Lost;
+                            }
+                        }
+                    }
+                }
+                changed = self.config.changed() => {
+                    if changed.is_err() {
+                        return Disconnect::Shutdown;
+                    }
+                    if self.connection_settings() != connection_settings {
+                        return Disconnect::Reconfigured;
+                    }
+                }
+                changed = self.foreground.changed() => if changed.is_err() { return Disconnect::Shutdown },
+                changed = self.paused.changed() => if changed.is_err() { return Disconnect::Shutdown },
+            }
+            self.update_gate(Some(&link.snapshot));
+        }
+    }
+
+    async fn perform(&self, link: &mut Link, action: Action) -> wavelink::Result<()> {
+        // Without change notifications the mirror may be outdated.
+        if !link.snapshot.receives_updates {
+            link.refresh().await?;
+        }
+        let config = self.config.borrow().clone();
+        let foreground = self.foreground.borrow().clone();
+        let targets = match resolve(&config, &link.snapshot, foreground.as_deref()) {
+            Ok(targets) => targets,
+            Err(reason) => {
+                debug!(%reason, "key press has no target");
+                return Ok(());
+            }
+        };
+        let changes = action.plan(config.step_percent, &targets);
+        for change in &changes {
+            link.apply(change).await?;
+        }
+        if config.overlay.enabled
+            && let Some(feedback) = Feedback::of(&targets, &changes)
+        {
+            let _ = self.events.send(Event::Feedback(feedback));
+        }
+        Ok(())
+    }
+
+    /// Lets the hook take over media keys only when a key press would change
+    /// something; otherwise Windows keeps handling them.
+    fn update_gate(&self, snapshot: Option<&Snapshot>) {
+        let enabled = !*self.paused.borrow()
+            && snapshot.is_some_and(|snapshot| {
+                resolve(
+                    &self.config.borrow(),
+                    snapshot,
+                    self.foreground.borrow().as_deref(),
+                )
+                .is_ok()
+            });
+        self.key_gate.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Sends the connection state if it changed since the last report.
+    fn publish(&mut self, snapshot: Option<&Snapshot>) {
+        let connection = snapshot.map_or_else(Connection::default, |snapshot| Connection {
+            connected: true,
+            mixes: snapshot
+                .mixes
+                .iter()
+                .map(|mix| (mix.id.clone(), mix.name.clone()))
+                .collect(),
+            outputs: snapshot
+                .output_devices
+                .iter()
+                .flat_map(|device| {
+                    device.outputs.iter().map(move |output| {
+                        let target = OutputTarget {
+                            device_id: device.id.clone(),
+                            output_id: output.id.clone(),
+                        };
+                        (target, device.output_label(output))
+                    })
+                })
+                .collect(),
+        });
+        if self.published.as_ref() != Some(&connection) {
+            self.published = Some(connection.clone());
+            let _ = self.events.send(Event::Connection(connection));
+        }
+    }
+
+    fn connection_settings(&self) -> (String, u64) {
+        let config = self.config.borrow();
+        (config.endpoint.clone(), config.rpc_timeout_ms)
+    }
+}
+
+impl Link {
+    /// Fetches a fresh snapshot, keeping what only notifications provide.
+    async fn refresh(&mut self) -> wavelink::Result<()> {
+        let mut fresh = Snapshot::fetch(&self.client).await?;
+        fresh.focused_channel = self.snapshot.focused_channel.take();
+        fresh.receives_updates = self.snapshot.receives_updates;
+        self.snapshot = fresh;
+        Ok(())
+    }
+
+    async fn apply(&mut self, change: &Change) -> wavelink::Result<()> {
+        let Change {
+            target,
+            level,
+            muted,
+        } = change;
+        match target {
+            Target::Mix(id) => {
+                self.client.set_mix(id, *level, *muted).await?;
+                self.snapshot.record_mix(id, *level, *muted);
+            }
+            Target::ChannelMix { channel, mix } => {
+                self.client
+                    .set_channel_mix(channel, mix, *level, *muted)
+                    .await?;
+                self.snapshot
+                    .record_channel_mix(channel, mix, *level, *muted);
+            }
+            Target::Output(output) => {
+                self.client
+                    .set_output(&output.device_id, &output.output_id, *level, *muted)
+                    .await?;
+                self.snapshot
+                    .record_output(&output.device_id, &output.output_id, *level, *muted);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_transport(error: &wavelink::Error) -> bool {
+    matches!(
+        error,
+        wavelink::Error::Closed | wavelink::Error::WebSocket(_) | wavelink::Error::Timeout(_)
+    )
+}
+
+/// Turns `first` and all queued key presses into actions. Consecutive volume
+/// steps are summed so that a held key causes one request per batch.
+fn coalesce(first: Key, queue: &mut mpsc::Receiver<Key>) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut steps = 0;
+    for key in iter::once(first).chain(iter::from_fn(|| queue.try_recv().ok())) {
+        match key {
+            Key::VolumeUp => steps += 1,
+            Key::VolumeDown => steps -= 1,
+            Key::Mute => {
+                if steps != 0 {
+                    actions.push(Action::Step(steps));
+                    steps = 0;
+                }
+                actions.push(Action::ToggleMute);
+            }
+        }
+    }
+    if steps != 0 {
+        actions.push(Action::Step(steps));
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued(keys: &[Key]) -> mpsc::Receiver<Key> {
+        let (sender, receiver) = mpsc::channel(16);
+        for key in keys {
+            sender.try_send(*key).unwrap();
+        }
+        receiver
+    }
+
+    #[test]
+    fn queued_steps_are_summed() {
+        let mut queue = queued(&[Key::VolumeUp, Key::VolumeUp, Key::VolumeDown]);
+        assert_eq!(coalesce(Key::VolumeUp, &mut queue), [Action::Step(2)]);
+    }
+
+    #[test]
+    fn mute_keeps_its_position() {
+        let mut queue = queued(&[Key::Mute, Key::VolumeDown]);
+        assert_eq!(
+            coalesce(Key::VolumeUp, &mut queue),
+            [Action::Step(1), Action::ToggleMute, Action::Step(-1)]
+        );
+    }
+
+    #[test]
+    fn opposite_steps_cancel_out() {
+        let mut queue = queued(&[Key::VolumeDown]);
+        assert_eq!(coalesce(Key::VolumeUp, &mut queue), []);
+    }
+}

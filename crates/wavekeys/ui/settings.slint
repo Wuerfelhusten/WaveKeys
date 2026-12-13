@@ -1,0 +1,446 @@
+// Copyright (c) Modding Forge
+
+import { Button, CheckBox, ComboBox, Palette, ScrollView, Slider, Switch } from "std-widgets.slint";
+
+// One selectable mix or output device.
+export struct TargetItem {
+    label: string,
+    selected: bool,
+    // False for saved selections Wave Link does not report (anymore).
+    available: bool,
+}
+
+component SectionHeader inherits Text {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+component Card inherits Rectangle {
+    background: Palette.alternate-background;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.border;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        @children
+    }
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Palette.border;
+}
+
+component Hint inherits Text {
+    font-size: 12px;
+    color: Palette.foreground.transparentize(40%);
+    wrap: word-wrap;
+}
+
+// Title and description on the left, control(s) on the right.
+component Row inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    spacing: 16px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text {
+            text: root.title;
+            wrap: word-wrap;
+        }
+        if root.description != "": Hint {
+            text: root.description;
+        }
+    }
+    @children
+}
+
+// Slider with its value as text.
+component ValueSlider inherits HorizontalLayout {
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback edited();
+    spacing: 8px;
+    alignment: end;
+    Slider {
+        width: 150px;
+        enabled: root.enabled;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        changed => {
+            root.edited();
+        }
+    }
+    Text {
+        width: 52px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: root.text;
+        opacity: root.enabled ? 1 : 0.5;
+    }
+}
+
+component TargetList inherits VerticalLayout {
+    in property <string> heading;
+    in property <[TargetItem]> items;
+    in property <string> empty-text;
+    callback toggled(int, bool);
+    callback removed(int);
+    spacing: 2px;
+    Hint {
+        text: root.heading;
+    }
+    if root.items.length == 0: Text {
+        text: root.empty-text;
+        opacity: 0.6;
+    }
+    for item[index] in root.items: HorizontalLayout {
+        spacing: 8px;
+        CheckBox {
+            horizontal-stretch: 1;
+            text: item.label;
+            checked: item.selected;
+            enabled: item.available;
+            toggled => {
+                root.toggled(index, self.checked);
+            }
+        }
+        if !item.available: Button {
+            text: "Remove";
+            clicked => {
+                root.removed(index);
+            }
+        }
+    }
+}
+
+component Link inherits Text {
+    in property <string> url;
+    callback open(string);
+    color: area.has-hover ? Palette.accent-background : Palette.foreground.transparentize(30%);
+    font-size: 12px;
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.open(root.url);
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    // Media keys
+    in-out property <int> scope;
+    in-out property <int> mix;
+    in-out property <float> step;
+    in property <bool> explicit-targets;
+    // Targets
+    in property <bool> connected;
+    in property <[TargetItem]> mixes;
+    in property <[TargetItem]> outputs;
+    // Overlay
+    in-out property <bool> overlay-enabled;
+    in-out property <bool> show-name;
+    in-out property <float> overlay-scale;
+    in-out property <float> icon-scale;
+    in-out property <float> text-scale;
+    in-out property <float> hide-after;
+    in property <[string]> fonts;
+    in-out property <int> font;
+    // General
+    in-out property <bool> autostart;
+    in property <string> version;
+
+    // Any of the settings above changed.
+    callback changed();
+    callback autostart-toggled(bool);
+    // `list` is 0 for mixes and 1 for outputs.
+    callback target-toggled(int, int, bool);
+    callback target-removed(int, int);
+    callback open-url(string);
+
+    title: "WaveKeys";
+    icon: @image-url("../assets/waveinput.svg");
+    preferred-width: 480px;
+    preferred-height: 720px;
+    min-width: 420px;
+    min-height: 420px;
+    background: Palette.background;
+
+    VerticalLayout {
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                alignment: start;
+
+                SectionHeader {
+                    text: "Media keys";
+                }
+
+                Card {
+                    Row {
+                        title: "Volume keys change";
+                        description: root.scope == 0 ? "The channel of the app in the foreground" : "Whole mixes or output devices, independent of focus";
+                        ComboBox {
+                            width: 180px;
+                            model: ["Focused app", "Mixes & devices"];
+                            current-index <=> root.scope;
+                            selected => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Divider { }
+
+                    Row {
+                        title: "Mix";
+                        description: root.scope == 0 ? "Mix in which the app's channel is changed" : root.explicit-targets ? "Not used while targets are selected below" : "Mix the volume keys change";
+                        ComboBox {
+                            width: 180px;
+                            enabled: root.scope == 0 || !root.explicit-targets;
+                            model: ["Personal Mix", "Stream Mix", "Chat Mix"];
+                            current-index <=> root.mix;
+                            selected => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Divider { }
+
+                    Row {
+                        title: "Step size";
+                        description: "Volume change per key press";
+                        ValueSlider {
+                            minimum: 0.5;
+                            maximum: 25;
+                            value <=> root.step;
+                            text: "\{round(root.step * 2) / 2} %";
+                            edited => {
+                                root.changed();
+                            }
+                        }
+                    }
+                }
+
+                if root.scope == 1: Card {
+                    Row {
+                        title: "Targets";
+                        description: "Change several mixes and output devices together. Leave empty to use the mix above.";
+                    }
+
+                    if !root.connected: Hint {
+                        text: "Wave Link is not running. Start it to see its mixes and devices.";
+                    }
+
+                    TargetList {
+                        heading: "Mixes";
+                        items: root.mixes;
+                        empty-text: "No mixes";
+                        toggled(index, selected) => {
+                            root.target-toggled(0, index, selected);
+                        }
+                        removed(index) => {
+                            root.target-removed(0, index);
+                        }
+                    }
+
+                    TargetList {
+                        padding-top: 8px;
+                        padding-bottom: 6px;
+                        heading: "Output devices";
+                        items: root.outputs;
+                        empty-text: "No output devices";
+                        toggled(index, selected) => {
+                            root.target-toggled(1, index, selected);
+                        }
+                        removed(index) => {
+                            root.target-removed(1, index);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                SectionHeader {
+                    text: "Volume overlay";
+                }
+
+                Card {
+                    Row {
+                        title: "Show overlay";
+                        description: "Show the new level after a change";
+                        Switch {
+                            checked <=> root.overlay-enabled;
+                            toggled => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Divider { }
+
+                    Row {
+                        title: "Show name";
+                        description: "Channel, mix or device name above the level";
+                        Switch {
+                            enabled: root.overlay-enabled;
+                            checked <=> root.show-name;
+                            toggled => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Divider { }
+
+                    Row {
+                        title: "Size";
+                        ValueSlider {
+                            enabled: root.overlay-enabled;
+                            minimum: 0.5;
+                            maximum: 2;
+                            value <=> root.overlay-scale;
+                            text: "\{round(root.overlay-scale * 100)} %";
+                            edited => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Row {
+                        title: "Icon size";
+                        ValueSlider {
+                            enabled: root.overlay-enabled;
+                            minimum: 0.5;
+                            maximum: 1.5;
+                            value <=> root.icon-scale;
+                            text: "\{round(root.icon-scale * 100)} %";
+                            edited => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Row {
+                        title: "Text size";
+                        ValueSlider {
+                            enabled: root.overlay-enabled;
+                            minimum: 0.5;
+                            maximum: 1.5;
+                            value <=> root.text-scale;
+                            text: "\{round(root.text-scale * 100)} %";
+                            edited => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Divider { }
+
+                    Row {
+                        title: "Font";
+                        ComboBox {
+                            width: 200px;
+                            enabled: root.overlay-enabled;
+                            model: root.fonts;
+                            current-index <=> root.font;
+                            selected => {
+                                root.changed();
+                            }
+                        }
+                    }
+
+                    Row {
+                        title: "Hide after";
+                        description: "Time after the last change";
+                        ValueSlider {
+                            enabled: root.overlay-enabled;
+                            minimum: 0.1;
+                            maximum: 10;
+                            value <=> root.hide-after;
+                            text: "\{round(root.hide-after * 10) / 10} s";
+                            edited => {
+                                root.changed();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                SectionHeader {
+                    text: "General";
+                }
+
+                Card {
+                    Row {
+                        title: "Start with Windows";
+                        description: "Start WaveKeys after signing in";
+                        Switch {
+                            checked <=> root.autostart;
+                            toggled => {
+                                root.autostart-toggled(self.checked);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Divider { }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 16px;
+            Link {
+                text: "GitHub";
+                url: "https://github.com/Wuerfelhusten/WaveKeys";
+                open(url) => {
+                    root.open-url(url);
+                }
+            }
+            Link {
+                text: "Ko-fi";
+                url: "https://ko-fi.com/wuerfelhusten";
+                open(url) => {
+                    root.open-url(url);
+                }
+            }
+            Link {
+                text: "Made with Slint";
+                url: "https://slint.dev";
+                open(url) => {
+                    root.open-url(url);
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Hint {
+                text: "Changes are saved automatically · v\{root.version}";
+                vertical-alignment: center;
+            }
+        }
+    }
+}
