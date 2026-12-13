@@ -1,17 +1,56 @@
 # Copyright (c) Modding Forge
 
 [workspace]
-resolver = "2"
-members = ["src/core", "src/wavekeys"]
-default-members = ["src/wavekeys"]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/wavekeys"]
 
 [workspace.package]
-version = "1.0.2"
-edition = "2021"
+version = "2.0.0-rc.1"
+edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 authors = ["Modding Forge"]
+repository = "https://github.com/Wuerfelhusten/WaveKeys"
+
+[workspace.dependencies]
+wavelink = { path = "crates/wavelink" }
+wavekeys-core = { path = "crates/wavekeys-core" }
+
+anyhow = "1.0.105"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", default-features = false }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+# Pixel and level math converts between f32 and integers on purpose.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# Errors are documented on the error types instead of on every function.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
 
 [profile.release]
-lto = true
 codegen-units = 1
+lto = true
+panic = "abort"
 strip = true
