@@ -5719,7 +5719,7 @@ dependencies = [
 
 [[package]]
 name = "wavekeys"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -5749,7 +5749,7 @@ dependencies = [
 
 [[package]]
 name = "wavekeys-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5761,7 +5761,7 @@ dependencies = [
 
 [[package]]
 name = "wavelink"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "futures-util",
  "serde",

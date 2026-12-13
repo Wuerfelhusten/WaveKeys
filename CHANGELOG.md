@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.1
+
+### Fixed
+
+- **Focused app** mode works with Wave Link 3 again (#1). Wave Link 3 lists apps by their
+  display name, such as "Grand Theft Auto V", instead of the program file, so many games
+  were not recognized and the volume keys went to Windows. WaveKeys now also matches the
+  program's description and product name, and otherwise follows the app Wave Link itself
+  reports as focused.
+
 ## 2.0.0
 
 WaveKeys 2.0 is a rewrite. Behavior stays the same unless listed here; the release

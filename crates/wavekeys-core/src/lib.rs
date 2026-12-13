@@ -12,4 +12,4 @@ pub mod target;
 
 pub use action::{Action, Change, Feedback};
 pub use config::{ChannelLevel, Config, ControlScope, MixKind, OutputTarget, OverlayConfig};
-pub use target::{Icon, ResolveError, Resolved, Target};
+pub use target::{Focus, ForegroundApp, Icon, ResolveError, Resolved, Target};

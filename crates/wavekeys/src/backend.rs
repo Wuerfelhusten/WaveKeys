@@ -11,16 +11,21 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
-use wavekeys_core::{Action, Change, Config, Feedback, OutputTarget, Target, target::resolve};
+use wavekeys_core::{
+    Action, Change, Config, Feedback, Focus, ForegroundApp, OutputTarget, Target, target::resolve,
+};
 use wavelink::{Applied, Client, Notifications, Snapshot};
 
 const KEY_QUEUE: usize = 64;
 const RECONNECT_MIN: Duration = Duration::from_millis(500);
 const RECONNECT_MAX: Duration = Duration::from_secs(10);
+/// How much earlier than our own foreground event Wave Link's
+/// `focusedAppChanged` may arrive and still be about the same window.
+const FOCUS_SLACK: Duration = Duration::from_millis(500);
 
 /// What the backend reports to the UI thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,8 +55,8 @@ pub struct Handles {
     pub keys: mpsc::Sender<Key>,
     /// Current settings.
     pub config: watch::Sender<Config>,
-    /// Normalized executable name of the foreground window.
-    pub foreground: watch::Sender<Option<String>>,
+    /// Application of the foreground window.
+    pub foreground: watch::Sender<Option<ForegroundApp>>,
     /// Whether the user paused WaveKeys.
     pub paused: watch::Sender<bool>,
     /// Whether the keyboard hook should take over media keys.
@@ -77,6 +82,7 @@ pub fn spawn(config: Config, events: mpsc::UnboundedSender<Event>) -> anyhow::Re
         key_gate: Arc::clone(&key_gate),
         events,
         published: None,
+        foreground_changed: None,
     };
     thread::Builder::new()
         .name("wave-link".to_owned())
@@ -100,13 +106,15 @@ pub fn spawn(config: Config, events: mpsc::UnboundedSender<Event>) -> anyhow::Re
 
 struct Backend {
     config: watch::Receiver<Config>,
-    foreground: watch::Receiver<Option<String>>,
+    foreground: watch::Receiver<Option<ForegroundApp>>,
     paused: watch::Receiver<bool>,
     keys: mpsc::Receiver<Key>,
     actions: mpsc::UnboundedReceiver<Action>,
     key_gate: Arc<AtomicBool>,
     events: mpsc::UnboundedSender<Event>,
     published: Option<Connection>,
+    /// When the foreground window last changed.
+    foreground_changed: Option<Instant>,
 }
 
 /// A live connection with its state mirror.
@@ -115,6 +123,8 @@ struct Link {
     client: Client,
     notifications: Notifications,
     snapshot: Snapshot,
+    /// When Wave Link last reported the focused app.
+    focus_reported: Option<Instant>,
 }
 
 /// Why [`Backend::serve`] returned.
@@ -179,7 +189,7 @@ impl Backend {
             endpoint
         };
         debug!(%endpoint, "connecting to Wave Link");
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let (client, notifications) = Client::connect(&endpoint, timeout).await?;
         let snapshot = Snapshot::fetch(&client).await?;
         debug!(
@@ -191,20 +201,25 @@ impl Backend {
             client,
             notifications,
             snapshot,
+            focus_reported: None,
         })
     }
 
     async fn serve(&mut self, mut link: Link) -> Disconnect {
         let connection_settings = self.connection_settings();
         self.publish(Some(&link.snapshot));
-        self.update_gate(Some(&link.snapshot));
+        self.update_gate(Some(&link));
         loop {
             tokio::select! {
                 notification = link.notifications.recv() => {
                     let Some(notification) = notification else { return Disconnect::Lost };
                     match link.snapshot.apply(&notification) {
                         Applied::State => self.publish(Some(&link.snapshot)),
-                        Applied::Focus | Applied::Ignored => {}
+                        Applied::Focus => {
+                            link.focus_reported = Some(Instant::now());
+                            debug!(channel = ?link.snapshot.focused_channel, "Wave Link focus");
+                        }
+                        Applied::Ignored => {}
                         Applied::Stale => {
                             debug!("Wave Link reported a change without details; refreshing");
                             if link.refresh().await.is_err() {
@@ -242,7 +257,11 @@ impl Backend {
                     if changed.is_err() {
                         return Disconnect::Shutdown;
                     }
-                    debug!(app = ?self.foreground.borrow().as_deref(), "foreground app");
+                    self.foreground_changed = Some(Instant::now());
+                    debug!(
+                        names = ?self.foreground.borrow().as_ref().map(ForegroundApp::names),
+                        "foreground app"
+                    );
                 }
                 changed = self.paused.changed() => {
                     if changed.is_err() {
@@ -251,7 +270,7 @@ impl Backend {
                     info!(paused = *self.paused.borrow(), "media keys paused from the tray");
                 }
             }
-            self.update_gate(Some(&link.snapshot));
+            self.update_gate(Some(&link));
         }
     }
 
@@ -280,7 +299,8 @@ impl Backend {
         }
         let config = self.config.borrow().clone();
         let foreground = self.foreground.borrow().clone();
-        let resolved = match resolve(&config, &link.snapshot, foreground.as_deref()) {
+        let focus = self.focus(link, foreground.as_ref());
+        let resolved = match resolve(&config, &link.snapshot, focus) {
             Ok(resolved) => resolved,
             Err(reason) => {
                 debug!(%reason, ?action, "key press has no target");
@@ -307,13 +327,11 @@ impl Backend {
 
     /// Lets the hook take over media keys only when a key press would change
     /// something; otherwise Windows keeps handling them.
-    fn update_gate(&self, snapshot: Option<&Snapshot>) {
-        let target = snapshot.map(|snapshot| {
-            resolve(
-                &self.config.borrow(),
-                snapshot,
-                self.foreground.borrow().as_deref(),
-            )
+    fn update_gate(&self, link: Option<&Link>) {
+        let foreground = self.foreground.borrow();
+        let target = link.map(|link| {
+            let focus = self.focus(link, foreground.as_ref());
+            resolve(&self.config.borrow(), &link.snapshot, focus)
         });
         let enabled = !*self.paused.borrow() && matches!(target, Some(Ok(_)));
         if self.key_gate.swap(enabled, Ordering::Relaxed) != enabled {
@@ -357,6 +375,20 @@ impl Backend {
         if self.published.as_ref() != Some(&connection) {
             self.published = Some(connection.clone());
             let _ = self.events.send(Event::Connection(connection));
+        }
+    }
+
+    /// The focus as Wave Link and the foreground window report it.
+    fn focus<'a>(&self, link: &Link, app: Option<&'a ForegroundApp>) -> Focus<'a> {
+        // Our event and Wave Link's react to the same switch, in either order.
+        let wave_link_current = match (link.focus_reported, self.foreground_changed) {
+            (Some(reported), Some(changed)) => reported + FOCUS_SLACK >= changed,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        Focus {
+            app,
+            wave_link_current,
         }
     }
 

@@ -77,20 +77,63 @@ pub enum ResolveError {
     OutputUnavailable,
 }
 
+/// The application of the foreground window, by every name Wave Link may
+/// list it under.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForegroundApp {
+    names: Vec<String>,
+}
+
+impl ForegroundApp {
+    /// An app known by its executable path or name and, if available, the
+    /// file description and product name from its version information.
+    ///
+    /// Wave Link 3 lists apps by display name, such as "Grand Theft Auto V"
+    /// for `GTA5_Enhanced.exe`, and older versions by executable.
+    pub fn new<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut normalized: Vec<String> = Vec::new();
+        for name in names.into_iter().map(normalize_app_name) {
+            if !name.is_empty() && !normalized.contains(&name) {
+                normalized.push(name);
+            }
+        }
+        Self { names: normalized }
+    }
+
+    /// Normalized names, the executable first.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Whether Wave Link's app entry `name` refers to this app.
+    #[must_use]
+    pub fn is(&self, name: &str) -> bool {
+        let name = normalize_app_name(name);
+        !name.is_empty() && self.names.contains(&name)
+    }
+}
+
+/// What has the focus, for [`ControlScope::Focus`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Focus<'a> {
+    /// The foreground app, if its process could be inspected.
+    pub app: Option<&'a ForegroundApp>,
+    /// Whether Wave Link's last `focusedAppChanged` is about the current
+    /// foreground window rather than an earlier one.
+    pub wave_link_current: bool,
+}
+
 /// Resolves what a key press changes.
-///
-/// `foreground_app` is the normalized executable name of the foreground window
-/// (see [`normalize_app_name`]), if known.
 pub fn resolve(
     config: &Config,
     snapshot: &Snapshot,
-    foreground_app: Option<&str>,
+    focus: Focus<'_>,
 ) -> Result<Resolved, ResolveError> {
     match config.control_scope {
         ControlScope::Focus => {
             let mix = selected_mix(config, snapshot)?;
-            let channel =
-                focused_channel(snapshot, foreground_app).ok_or(ResolveError::NoFocusedChannel)?;
+            let channel = focused_channel(snapshot, focus).ok_or(ResolveError::NoFocusedChannel)?;
             channel_in_mix(channel, mix).ok_or(ResolveError::NoFocusedChannel)
         }
         ControlScope::Mix => Ok(resolved_mix(selected_mix(config, snapshot)?)),
@@ -160,35 +203,46 @@ pub fn mix_of_kind(snapshot: &Snapshot, kind: MixKind) -> Result<&Mix, ResolveEr
 /// Channel of the foreground application.
 ///
 /// The foreground window is authoritative: Wave Link's own `focusedAppChanged`
-/// can arrive late and would point at the previous app. It is only used when
-/// the foreground executable is unknown, for example for elevated windows.
+/// can arrive late and would point at the previous app. It is used when the
+/// foreground app is unknown, for example for elevated windows, or when none
+/// of its names matches a channel's apps and the report is current.
 #[must_use]
-pub fn focused_channel<'a>(
-    snapshot: &'a Snapshot,
-    foreground_app: Option<&str>,
-) -> Option<&'a Channel> {
-    match foreground_app {
-        Some(app) => snapshot.channels.iter().find(|channel| {
-            channel.apps.iter().any(|routed| {
-                [&routed.id, &routed.name]
-                    .into_iter()
-                    .any(|name| !name.is_empty() && normalize_app_name(name) == app)
-            })
-        }),
-        None => snapshot
+pub fn focused_channel<'a>(snapshot: &'a Snapshot, focus: Focus<'_>) -> Option<&'a Channel> {
+    let by_name = focus.app.and_then(|app| {
+        snapshot.channels.iter().find(|channel| {
+            channel
+                .apps
+                .iter()
+                .any(|routed| app.is(&routed.id) || app.is(&routed.name))
+        })
+    });
+    let wave_link = || {
+        snapshot
             .focused_channel
             .as_deref()
-            .and_then(|id| snapshot.channel(id)),
+            .and_then(|id| snapshot.channel(id))
+    };
+    match focus.app {
+        Some(_) if by_name.is_some() => by_name,
+        Some(_) if focus.wave_link_current => wave_link(),
+        Some(_) => None,
+        None => wave_link(),
     }
 }
 
-/// Lower-case executable name without directory and `.exe`, as used to match
-/// applications: `C:\Apps\Spotify.exe` → `spotify`.
+/// Lower-case application name without directory, `.exe`, trademark signs
+/// and repeated spaces, as used to match applications:
+/// `C:\Apps\Spotify.exe` → `spotify`, `The Sims™ 4` → `the sims 4`.
 #[must_use]
 pub fn normalize_app_name(name: &str) -> String {
     let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let lower = file.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+    let lower = file.trim().to_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    stem.split(|c: char| c.is_whitespace())
+        .map(|word| word.replace(['™', '®', '©'], ""))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn channel_in_mix(channel: &Channel, mix: &Mix) -> Option<Resolved> {
@@ -261,6 +315,13 @@ mod tests {
         }
     }
 
+    fn focus(app: &ForegroundApp, wave_link_current: bool) -> Focus<'_> {
+        Focus {
+            app: Some(app),
+            wave_link_current,
+        }
+    }
+
     fn output(device: &str, output: &str) -> OutputTarget {
         OutputTarget {
             device_id: device.to_owned(),
@@ -273,11 +334,18 @@ mod tests {
         assert_eq!(normalize_app_name(r"C:\Apps\Spotify.EXE"), "spotify");
         assert_eq!(normalize_app_name("discord"), "discord");
         assert_eq!(normalize_app_name("/usr/bin/obs"), "obs");
+        assert_eq!(normalize_app_name(" The Sims™  4 "), "the sims 4");
     }
 
     #[test]
     fn focus_mode_targets_the_foreground_apps_channel_in_the_mix() {
-        let resolved = resolve(&config(ControlScope::Focus), &snapshot(), Some("spotify")).unwrap();
+        let spotify = ForegroundApp::new([r"C:\Apps\Spotify.exe"]);
+        let resolved = resolve(
+            &config(ControlScope::Focus),
+            &snapshot(),
+            focus(&spotify, false),
+        )
+        .unwrap();
         assert_eq!(
             resolved,
             Resolved {
@@ -295,28 +363,75 @@ mod tests {
 
     #[test]
     fn focus_mode_without_routed_app_has_no_target() {
+        let notepad = ForegroundApp::new(["notepad.exe", "Editor"]);
         assert_eq!(
-            resolve(&config(ControlScope::Focus), &snapshot(), Some("notepad")),
+            resolve(
+                &config(ControlScope::Focus),
+                &snapshot(),
+                focus(&notepad, false)
+            ),
             Err(ResolveError::NoFocusedChannel)
         );
+    }
+
+    #[test]
+    fn apps_match_by_description_or_product_name() {
+        let mut state = snapshot();
+        state.channels[0].apps[0].id = "Grand Theft Auto V".into();
+        state.channels[0].apps[0].name = "Grand Theft Auto V".into();
+        let gta = ForegroundApp::new([
+            r"G:\Games\GTA5_Enhanced.exe",
+            "Grand Theft Auto V Enhanced",
+            "Grand Theft Auto V",
+        ]);
+        assert_eq!(
+            gta.names(),
+            [
+                "gta5_enhanced",
+                "grand theft auto v enhanced",
+                "grand theft auto v"
+            ]
+        );
+        assert!(resolve(&config(ControlScope::Focus), &state, focus(&gta, false)).is_ok());
+    }
+
+    #[test]
+    fn a_current_wave_link_report_covers_unmatched_names() {
+        let mut state = snapshot();
+        state.focused_channel = Some("music".into());
+        let player = ForegroundApp::new(["player.exe"]);
+        assert!(resolve(&config(ControlScope::Focus), &state, focus(&player, true)).is_ok());
+        // An older report is about the previous window.
+        assert_eq!(
+            resolve(&config(ControlScope::Focus), &state, focus(&player, false)),
+            Err(ResolveError::NoFocusedChannel)
+        );
+    }
+
+    #[test]
+    fn a_name_match_wins_over_wave_links_report() {
+        let mut state = snapshot();
+        state.focused_channel = Some("gone".into());
+        let spotify = ForegroundApp::new(["spotify.exe"]);
+        assert!(resolve(&config(ControlScope::Focus), &state, focus(&spotify, true)).is_ok());
     }
 
     #[test]
     fn unknown_foreground_falls_back_to_wave_links_focus() {
         let mut state = snapshot();
         state.focused_channel = Some("music".into());
-        assert!(resolve(&config(ControlScope::Focus), &state, None).is_ok());
+        assert!(resolve(&config(ControlScope::Focus), &state, Focus::default()).is_ok());
     }
 
     #[test]
     fn mix_mode_uses_the_selected_mix_or_the_kind() {
-        let by_kind = resolve(&config(ControlScope::Mix), &snapshot(), None).unwrap();
+        let by_kind = resolve(&config(ControlScope::Mix), &snapshot(), Focus::default()).unwrap();
         assert_eq!(by_kind.target, Target::Mix("p".into()));
         let selected = Config {
             mix_id: Some("o".into()),
             ..config(ControlScope::Mix)
         };
-        let by_id = resolve(&selected, &snapshot(), None).unwrap();
+        let by_id = resolve(&selected, &snapshot(), Focus::default()).unwrap();
         assert_eq!(
             (by_id.target, by_id.name.as_str()),
             (Target::Mix("o".into()), "OBS MC Mix")
@@ -326,7 +441,7 @@ mod tests {
             ..config(ControlScope::Mix)
         };
         assert_eq!(
-            resolve(&gone, &snapshot(), None),
+            resolve(&gone, &snapshot(), Focus::default()),
             Err(ResolveError::MixUnavailable)
         );
     }
@@ -337,7 +452,7 @@ mod tests {
             channel_id: Some("music".into()),
             ..config(ControlScope::Channel)
         };
-        let resolved = resolve(&overall, &snapshot(), None).unwrap();
+        let resolved = resolve(&overall, &snapshot(), Focus::default()).unwrap();
         assert_eq!(
             (resolved.target, resolved.level),
             (Target::Channel("music".into()), 0.9)
@@ -348,25 +463,34 @@ mod tests {
             mix_id: Some("s".into()),
             ..overall.clone()
         };
-        assert_eq!(resolve(&in_mix, &snapshot(), None).unwrap().level, 0.6);
+        assert_eq!(
+            resolve(&in_mix, &snapshot(), Focus::default())
+                .unwrap()
+                .level,
+            0.6
+        );
 
         let not_routed = Config {
             mix_id: Some("o".into()),
             ..in_mix
         };
         assert_eq!(
-            resolve(&not_routed, &snapshot(), None),
+            resolve(&not_routed, &snapshot(), Focus::default()),
             Err(ResolveError::ChannelNotInMix)
         );
         assert_eq!(
-            resolve(&config(ControlScope::Channel), &snapshot(), None),
+            resolve(
+                &config(ControlScope::Channel),
+                &snapshot(),
+                Focus::default()
+            ),
             Err(ResolveError::NoChannelSelected)
         );
     }
 
     #[test]
     fn device_mode_uses_the_selected_or_the_active_output() {
-        let active = resolve(&config(ControlScope::Device), &snapshot(), None).unwrap();
+        let active = resolve(&config(ControlScope::Device), &snapshot(), Focus::default()).unwrap();
         assert_eq!(
             (active.target, active.name.as_str()),
             (Target::Output(output("usb", "usb")), "Speakers")
@@ -375,19 +499,24 @@ mod tests {
             output: Some(output("xlr", "phones")),
             ..config(ControlScope::Device)
         };
-        assert_eq!(resolve(&fixed, &snapshot(), None).unwrap().level, 0.7);
+        assert_eq!(
+            resolve(&fixed, &snapshot(), Focus::default())
+                .unwrap()
+                .level,
+            0.7
+        );
         let gone = Config {
             output: Some(output("xlr", "gone")),
             ..config(ControlScope::Device)
         };
         assert_eq!(
-            resolve(&gone, &snapshot(), None),
+            resolve(&gone, &snapshot(), Focus::default()),
             Err(ResolveError::OutputUnavailable)
         );
         let mut no_main = snapshot();
         no_main.main_output = None;
         assert_eq!(
-            resolve(&config(ControlScope::Device), &no_main, None),
+            resolve(&config(ControlScope::Device), &no_main, Focus::default()),
             Err(ResolveError::NoActiveOutput)
         );
     }
