@@ -8,10 +8,17 @@ use wavekeys_core::Config;
 
 const KEPT_LOG_FILES: usize = 7;
 
-/// The configured level, without the notes the graphics stack (wgpu) makes
-/// about its own setup; its errors still reach the log.
+/// The configured level. `debug` and `trace` apply to WaveKeys itself; other
+/// libraries stay at `info`, and the graphics stack (wgpu) only reports
+/// errors. Full filter directives (e.g. `info,winit=debug`) are used as given.
 fn file_filter(level: &str) -> EnvFilter {
-    let filter = EnvFilter::try_new(level).unwrap_or_else(|_| EnvFilter::new("info"));
+    let level = match level.trim() {
+        detailed @ ("debug" | "trace") => {
+            format!("info,wavekeys={detailed},wavekeys_core={detailed},wavelink={detailed}")
+        }
+        other => other.to_owned(),
+    };
+    let filter = EnvFilter::try_new(&level).unwrap_or_else(|_| EnvFilter::new("info"));
     [
         "wgpu_core=error",
         "wgpu_hal=error",

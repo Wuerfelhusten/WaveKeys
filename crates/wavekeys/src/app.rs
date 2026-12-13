@@ -17,7 +17,7 @@ use crate::{
     update::Updater,
 };
 use anyhow::Context as _;
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use wavekeys_core::Config;
@@ -28,6 +28,16 @@ use wavekeys_core::Config;
 const UPDATE_WAIT: Duration = Duration::from_secs(15);
 
 pub fn run(after_update: bool) -> anyhow::Result<()> {
+    // Log first, so that the single-instance check and the settings
+    // migration are in the log too.
+    let first_start = Config::path().is_ok_and(|path| !path.exists());
+    logging::to_file(&configured_log_level());
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        after_update,
+        executable = ?std::env::current_exe().ok(),
+        "WaveKeys started"
+    );
     platform::init_com();
     select_ui_backend()?;
     let (commands_tx, mut commands) = mpsc::unbounded_channel();
@@ -43,13 +53,13 @@ pub fn run(after_update: bool) -> anyhow::Result<()> {
         },
     )? {
         Startup::First(guard) => guard,
-        Startup::AlreadyRunning => return Ok(()),
+        Startup::AlreadyRunning => {
+            info!("WaveKeys already runs; asked it to open its settings");
+            return Ok(());
+        }
     };
 
-    let first_start = Config::path().is_ok_and(|path| !path.exists());
     let config = Config::load();
-    logging::to_file(config.as_ref().map_or("info", |config| &config.log_level));
-    info!(version = env!("CARGO_PKG_VERSION"), "WaveKeys started");
     info!(
         windows_build = theme::windows_build(),
         transparency = theme::transparency_enabled(),
@@ -60,6 +70,7 @@ pub fn run(after_update: bool) -> anyhow::Result<()> {
         warn!(%error, "using default settings");
         Config::default()
     });
+    log_settings(&config, first_start);
     if let Err(error) = autostart::refresh() {
         warn!(%error, "could not update the autostart entry");
     }
@@ -74,23 +85,7 @@ pub fn run(after_update: bool) -> anyhow::Result<()> {
     let tray = Rc::new(Tray::create(commands_tx)?);
     let _updater = Updater::start(Rc::clone(&settings));
 
-    // Follow accent color and theme changes live.
-    let (colors_tx, mut colors) = mpsc::unbounded_channel();
-    let _color_watcher = theme::ColorWatcher::new(move || {
-        let _ = colors_tx.send(());
-    })
-    .inspect_err(|error| warn!(%error, "accent color changes are not followed"))
-    .ok();
-    let (ui_overlay, ui_settings) = (Rc::clone(&overlay), Rc::clone(&settings));
-    slint::spawn_local(async move {
-        while colors.recv().await.is_some() {
-            ui_overlay
-                .borrow_mut()
-                .set_accent(theme::accent_for_dark_mode());
-            ui_settings.refresh_colors();
-        }
-    })
-    .context("start the color handler")?;
+    let _color_watcher = follow_colors(Rc::clone(&overlay), Rc::clone(&settings))?;
 
     let (ui_settings, ui_tray) = (Rc::clone(&settings), Rc::clone(&tray));
     slint::spawn_local(async move {
@@ -112,6 +107,7 @@ pub fn run(after_update: bool) -> anyhow::Result<()> {
     let ui_settings = Rc::clone(&settings);
     slint::spawn_local(async move {
         while let Some(command) = commands.recv().await {
+            tracing::debug!(?command, "tray command");
             match command {
                 tray::Command::OpenSettings => ui_settings.show(),
                 tray::Command::TogglePause => {
@@ -160,4 +156,61 @@ fn select_ui_backend() -> anyhow::Result<()> {
         })
         .select()
         .context("initialize the UI backend")
+}
+
+/// Applies accent color, theme and transparency changes live while the
+/// returned watcher lives.
+fn follow_colors(
+    overlay: Rc<RefCell<Overlay>>,
+    settings: Rc<Settings>,
+) -> anyhow::Result<Option<theme::ColorWatcher>> {
+    let (colors_tx, mut colors) = mpsc::unbounded_channel();
+    let watcher = theme::ColorWatcher::new(move || {
+        let _ = colors_tx.send(());
+    })
+    .inspect_err(|error| warn!(%error, "accent color changes are not followed"))
+    .ok();
+    slint::spawn_local(async move {
+        while colors.recv().await.is_some() {
+            info!(
+                accent = ?theme::accent(),
+                dark = theme::apps_use_dark_mode(),
+                transparency = theme::transparency_enabled(),
+                "Windows colors changed"
+            );
+            overlay
+                .borrow_mut()
+                .set_accent(theme::accent_for_dark_mode());
+            settings.refresh_colors();
+        }
+    })
+    .context("start the color handler")?;
+    Ok(watcher)
+}
+
+/// The settings and the autostart state, as a starting point for reports.
+fn log_settings(config: &Config, first_start: bool) {
+    info!(
+        first_start,
+        mode = ?config.control_scope,
+        mix = ?config.mix_id,
+        channel = ?config.channel_id,
+        output = ?config.output,
+        step = config.step_percent,
+        overlay = config.overlay.enabled,
+        endpoint = %config.endpoint,
+        autostart = autostart::is_enabled(),
+        "settings"
+    );
+}
+
+/// The log level from the settings file, read before the settings themselves
+/// so that loading them is logged.
+fn configured_log_level() -> String {
+    Config::path()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("log_level")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "info".to_owned())
 }

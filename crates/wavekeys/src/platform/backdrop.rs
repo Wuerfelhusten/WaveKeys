@@ -19,7 +19,9 @@ use windows::Win32::{
 pub fn apply(window: HWND, dark: bool, mica: bool) {
     set(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &u32::from(dark));
     let backdrop = if mica { DWMSBT_MAINWINDOW } else { DWMSBT_NONE };
-    set::<DWM_SYSTEMBACKDROP_TYPE>(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
+    if !set::<DWM_SYSTEMBACKDROP_TYPE>(window, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop) && mica {
+        tracing::warn!("Windows refused the Mica backdrop");
+    }
     let extend = if mica { -1 } else { 0 };
     let margins = MARGINS {
         cxLeftWidth: extend,
@@ -28,10 +30,13 @@ pub fn apply(window: HWND, dark: bool, mica: bool) {
         cyBottomHeight: extend,
     };
     // SAFETY: extends the backdrop behind the whole client area of our window.
-    let _ = unsafe { DwmExtendFrameIntoClientArea(window, &raw const margins) };
+    if let Err(error) = unsafe { DwmExtendFrameIntoClientArea(window, &raw const margins) } {
+        tracing::warn!(%error, "could not extend the window frame for Mica");
+    }
 }
 
-fn set<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
+/// Sets a DWM attribute; `false` if Windows does not support it.
+fn set<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> bool {
     // SAFETY: `value` points to a `T` of the size passed.
     let result = unsafe {
         DwmSetWindowAttribute(
@@ -41,7 +46,8 @@ fn set<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
             size_of::<T>() as u32,
         )
     };
-    if let Err(error) = result {
+    if let Err(error) = &result {
         tracing::debug!(%error, ?attribute, "DWM attribute not supported");
     }
+    result.is_ok()
 }

@@ -3,6 +3,7 @@
 use crate::{Error, Result, client};
 use std::{env, fs, ops::RangeInclusive, path::PathBuf, time::Duration};
 use tokio::time::timeout;
+use tracing::debug;
 
 /// Ports the official Stream Deck plugin probes when `ws-info.json` is missing.
 const FALLBACK_PORTS: RangeInclusive<u16> = 1884..=1893;
@@ -13,13 +14,21 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 /// Reads the port Wave Link writes to its `ws-info.json` and falls back to
 /// probing the port range the official plugin uses.
 pub async fn discover() -> Result<String> {
-    let port_file = ws_info_path().and_then(|path| fs::read_to_string(path).ok());
+    let path = ws_info_path();
+    let port_file = path.as_ref().and_then(|path| fs::read_to_string(path).ok());
     if let Some(port) = port_file.as_deref().and_then(parse_ws_info) {
+        debug!(port, "Wave Link port from ws-info.json");
         return Ok(url(port));
     }
+    debug!(
+        path = ?path,
+        found = port_file.is_some(),
+        "no port in ws-info.json; probing the default ports"
+    );
     for port in FALLBACK_PORTS {
         let endpoint = url(port);
         if let Ok(Ok(_)) = timeout(PROBE_TIMEOUT, client::open(&endpoint)).await {
+            debug!(port, "Wave Link answered on a probed port");
             return Ok(endpoint);
         }
     }

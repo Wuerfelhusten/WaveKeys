@@ -167,6 +167,7 @@ impl Updater {
                 self.offer(release);
             }
             Ok(None) => {
+                info!(manual, "WaveKeys is up to date");
                 if manual {
                     self.settings
                         .set_update_status("WaveKeys is up to date", false);
@@ -486,7 +487,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
 
 fn show<C>(dialog: &C)
 where
-    C: ComponentHandle,
+    C: ComponentHandle + 'static,
     for<'a> Theme<'a>: slint::Global<'a, C>,
 {
     if let Err(error) = dialog.show() {

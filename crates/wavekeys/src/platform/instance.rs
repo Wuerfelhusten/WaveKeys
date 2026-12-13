@@ -67,6 +67,12 @@ pub fn acquire(on_activate: impl Fn() + 'static, wait: Duration) -> anyhow::Resu
             .context("create the instance mutex")?;
         // SAFETY: no preconditions.
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            if !wait.is_zero() {
+                tracing::info!(
+                    waited_ms = (Instant::now() + wait - deadline).as_millis(),
+                    "the previous instance has exited"
+                );
+            }
             break mutex;
         }
         // SAFETY: `mutex` is a valid handle we no longer need.

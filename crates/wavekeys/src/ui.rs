@@ -28,9 +28,14 @@ use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
     UI::WindowsAndMessaging::{
-        GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+        GetWindowRect, GetWindowTextW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetWindowPos,
     },
 };
+
+/// How long [`present`] waits for the native window: 50 x 10 ms.
+const WINDOW_WAIT_ATTEMPTS: u32 = 50;
+const WINDOW_WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Whether the windows can show Mica, which Windows draws behind their
 /// transparent pixels (see [`theme::mica_available`]). The windows are
@@ -90,19 +95,56 @@ pub fn hwnd(window: &slint::Window) -> Option<HWND> {
 /// front of other windows.
 pub fn present<C>(component: &C, center: bool)
 where
-    C: ComponentHandle,
+    C: ComponentHandle + 'static,
     for<'a> Theme<'a>: slint::Global<'a, C>,
 {
-    let Some(handle) = hwnd(component.window()) else {
+    present_when_created(component.as_weak(), center, 0);
+}
+
+/// Slint creates the native window asynchronously when it is shown from a
+/// running event loop; wait for it before applying Mica and placing it.
+fn present_when_created<C>(component: slint::Weak<C>, center: bool, attempt: u32)
+where
+    C: ComponentHandle + 'static,
+    for<'a> Theme<'a>: slint::Global<'a, C>,
+{
+    let Some(strong) = component.upgrade() else {
         return;
     };
+    let Some(handle) = hwnd(strong.window()) else {
+        if attempt < WINDOW_WAIT_ATTEMPTS {
+            slint::Timer::single_shot(WINDOW_WAIT_STEP, move || {
+                present_when_created(component, center, attempt + 1);
+            });
+        } else {
+            tracing::warn!("the window was not created in time; it keeps the default look");
+        }
+        return;
+    };
+    let component = strong;
+    let (dark, mica) = (theme::apps_use_dark_mode(), mica());
+    info!(
+        title = %title(handle),
+        mica,
+        dark,
+        waited_ms = attempt * WINDOW_WAIT_STEP.as_millis() as u32,
+        "window shown"
+    );
     style(&component.global::<Theme<'_>>());
-    backdrop::apply(handle, theme::apps_use_dark_mode(), mica());
+    backdrop::apply(handle, dark, mica);
     if center {
         center_on_cursor_monitor(handle);
     }
     // SAFETY: `handle` is one of our live windows.
     let _ = unsafe { SetForegroundWindow(handle) };
+}
+
+/// The title of `window`, to tell windows apart in the log.
+fn title(window: HWND) -> String {
+    let mut text = [0_u16; 128];
+    // SAFETY: `window` is our live window; `text` is a valid buffer.
+    let length = unsafe { GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)])
 }
 
 /// Moves `window` to the middle of the work area of the monitor under the cursor.

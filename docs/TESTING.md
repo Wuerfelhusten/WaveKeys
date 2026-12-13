@@ -9,7 +9,7 @@ Before you start: quit WaveKeys 1.x from its tray menu. If 1.x started with Wind
 
 ## Start and settings
 
-1. Run `WaveKeys-2.0.0-rc.3-setup.exe`: no administrator prompt, WaveKeys appears in the
+1. Run `WaveKeys-2.0.0-rc.4-setup.exe`: no administrator prompt, WaveKeys appears in the
    Start menu. Start it there. The settings open on the first start (only if there is no 1.x
    settings file), centered on the monitor under the mouse.
 2. Your 1.x settings were taken over (step size, mix, overlay sizes, font, display time).

@@ -111,6 +111,7 @@ struct Backend {
 
 /// A live connection with its state mirror.
 struct Link {
+    endpoint: String,
     client: Client,
     notifications: Notifications,
     snapshot: Snapshot,
@@ -133,15 +134,23 @@ impl Backend {
         loop {
             match self.connect().await {
                 Ok(link) => {
-                    info!("connected to Wave Link");
+                    log_connected(&link);
                     attempt = 0;
                     match self.serve(link).await {
                         Disconnect::Shutdown => return,
-                        Disconnect::Reconfigured => continue,
+                        Disconnect::Reconfigured => {
+                            info!("connection settings changed; reconnecting");
+                            continue;
+                        }
                         Disconnect::Lost => info!("lost the connection to Wave Link"),
                     }
                 }
-                Err(error) => debug!(%error, "Wave Link is not reachable"),
+                // The first failure explains why the keys go to Windows;
+                // the retries every few seconds are details.
+                Err(error) if attempt == 0 => {
+                    info!(%error, "Wave Link is not reachable; retrying in the background");
+                }
+                Err(error) => debug!(%error, attempt, "Wave Link is still not reachable"),
             }
             self.key_gate.store(false, Ordering::Relaxed);
             self.publish(None);
@@ -169,9 +178,16 @@ impl Backend {
         } else {
             endpoint
         };
+        debug!(%endpoint, "connecting to Wave Link");
+        let started = std::time::Instant::now();
         let (client, notifications) = Client::connect(&endpoint, timeout).await?;
         let snapshot = Snapshot::fetch(&client).await?;
+        debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "Wave Link state fetched"
+        );
         Ok(Link {
+            endpoint,
             client,
             notifications,
             snapshot,
@@ -190,6 +206,7 @@ impl Backend {
                         Applied::State => self.publish(Some(&link.snapshot)),
                         Applied::Focus | Applied::Ignored => {}
                         Applied::Stale => {
+                            debug!("Wave Link reported a change without details; refreshing");
                             if link.refresh().await.is_err() {
                                 return Disconnect::Lost;
                             }
@@ -200,6 +217,7 @@ impl Backend {
                 key = self.keys.recv() => {
                     let Some(key) = key else { return Disconnect::Shutdown };
                     let actions = coalesce(key, &mut self.keys);
+                    debug!(?key, ?actions, "media key");
                     if let Err(disconnect) = self.perform_all(&mut link, actions).await {
                         return disconnect;
                     }
@@ -220,8 +238,18 @@ impl Backend {
                         return Disconnect::Reconfigured;
                     }
                 }
-                changed = self.foreground.changed() => if changed.is_err() { return Disconnect::Shutdown },
-                changed = self.paused.changed() => if changed.is_err() { return Disconnect::Shutdown },
+                changed = self.foreground.changed() => {
+                    if changed.is_err() {
+                        return Disconnect::Shutdown;
+                    }
+                    debug!(app = ?self.foreground.borrow().as_deref(), "foreground app");
+                }
+                changed = self.paused.changed() => {
+                    if changed.is_err() {
+                        return Disconnect::Shutdown;
+                    }
+                    info!(paused = *self.paused.borrow(), "media keys paused from the tray");
+                }
             }
             self.update_gate(Some(&link.snapshot));
         }
@@ -232,7 +260,7 @@ impl Backend {
     async fn perform_all(&self, link: &mut Link, actions: Vec<Action>) -> Result<(), Disconnect> {
         for action in actions {
             if let Err(error) = self.perform(link, action).await {
-                warn!(%error, "could not change the volume");
+                warn!(%error, ?action, "could not change the volume");
                 if is_transport(&error) {
                     return Err(Disconnect::Lost);
                 }
@@ -255,11 +283,20 @@ impl Backend {
         let resolved = match resolve(&config, &link.snapshot, foreground.as_deref()) {
             Ok(resolved) => resolved,
             Err(reason) => {
-                debug!(%reason, "key press has no target");
+                debug!(%reason, ?action, "key press has no target");
                 return Ok(());
             }
         };
         let change = action.plan(config.step_percent, &resolved);
+        debug!(
+            ?action,
+            target = ?resolved.target,
+            name = %resolved.name,
+            from = resolved.level,
+            to = change.level,
+            muted = change.muted,
+            "changing volume"
+        );
         link.apply(&change).await?;
         if config.overlay.enabled {
             let feedback = Feedback::of(&resolved, &change);
@@ -271,16 +308,22 @@ impl Backend {
     /// Lets the hook take over media keys only when a key press would change
     /// something; otherwise Windows keeps handling them.
     fn update_gate(&self, snapshot: Option<&Snapshot>) {
-        let enabled = !*self.paused.borrow()
-            && snapshot.is_some_and(|snapshot| {
-                resolve(
-                    &self.config.borrow(),
-                    snapshot,
-                    self.foreground.borrow().as_deref(),
-                )
-                .is_ok()
-            });
-        self.key_gate.store(enabled, Ordering::Relaxed);
+        let target = snapshot.map(|snapshot| {
+            resolve(
+                &self.config.borrow(),
+                snapshot,
+                self.foreground.borrow().as_deref(),
+            )
+        });
+        let enabled = !*self.paused.borrow() && matches!(target, Some(Ok(_)));
+        if self.key_gate.swap(enabled, Ordering::Relaxed) != enabled {
+            match &target {
+                _ if *self.paused.borrow() => debug!("media keys go to Windows: paused"),
+                None => debug!("media keys go to Windows: not connected"),
+                Some(Err(reason)) => debug!(%reason, "media keys go to Windows"),
+                Some(Ok(resolved)) => debug!(name = %resolved.name, "media keys go to Wave Link"),
+            }
+        }
     }
 
     /// Sends the connection state if it changed since the last report.
@@ -409,6 +452,30 @@ fn coalesce(first: Key, queue: &mut mpsc::Receiver<Key>) -> Vec<Action> {
         actions.push(Action::Step(steps));
     }
     actions
+}
+
+/// One line per connection with what Wave Link reported, to explain later
+/// choices of targets.
+fn log_connected(link: &Link) {
+    let snapshot = &link.snapshot;
+    info!(
+        endpoint = %link.endpoint,
+        mixes = snapshot.mixes.len(),
+        channels = snapshot.channels.len(),
+        outputs = snapshot
+            .output_devices
+            .iter()
+            .map(|device| device.outputs.len())
+            .sum::<usize>(),
+        notifications = snapshot.receives_updates,
+        "connected to Wave Link"
+    );
+    debug!(
+        mixes = ?snapshot.mixes.iter().map(|mix| &mix.name).collect::<Vec<_>>(),
+        channels = ?snapshot.channels.iter().map(|channel| &channel.name).collect::<Vec<_>>(),
+        main_output = ?snapshot.main_output,
+        "Wave Link state"
+    );
 }
 
 #[cfg(test)]

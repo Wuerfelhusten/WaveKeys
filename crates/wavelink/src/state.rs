@@ -76,6 +76,8 @@ impl Snapshot {
             "mixChanged" => patch(&mut self.mixes, params, |mix| &mix.id),
             "channelChanged" => patch(&mut self.channels, params, |channel| &channel.id),
             "outputDeviceChanged" => patch(&mut self.output_devices, params, |device| &device.id),
+            // Level meters arrive many times a second.
+            "levelMeterChanged" => return Applied::Ignored,
             method => {
                 debug!(%method, "ignoring Wave Link notification");
                 return Applied::Ignored;

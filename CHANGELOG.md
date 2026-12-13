@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.0-rc.4
+
+### Fixed
+
+- Windows opened from the tray, by starting WaveKeys again or by the update check did not
+  get their title bar theme and backdrop, were not centered on the monitor under the mouse
+  and did not come to the front: WaveKeys handled them before Windows had created them.
+
+### Changed
+
+- More detailed log: start (path, settings, autostart), Windows build, transparency and
+  graphics adapter, the Wave Link connection, the overlay's graphics device and
+  background (blurred wallpaper or opaque, and why), each window's backdrop, color changes
+  and update checks. The 1.x settings migration is logged now, too.
+- `log_level = "debug"` in `config.toml` adds key presses, targets, volume changes, the
+  foreground app and overlay placement, without the noise of other libraries.
+
 ## 2.0.0-rc.3
 
 ### Fixed

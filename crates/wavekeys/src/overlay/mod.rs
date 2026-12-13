@@ -182,6 +182,16 @@ impl Overlay {
         let margin = layout.margin as i32;
         let card_width = layout.card.width() as i32;
         let card_height = layout.card.height() as i32;
+        tracing::debug!(
+            preview = previewing,
+            appearing,
+            dpi = monitor.dpi,
+            work_area = ?(area.left, area.top, area.right, area.bottom),
+            name = %feedback.name,
+            percent = feedback.percent,
+            muted = feedback.muted,
+            "showing the overlay"
+        );
         self.window.show_at(
             area.left + (area.right - area.left - card_width) / 2 - margin,
             area.bottom - gap - card_height - margin,
@@ -230,12 +240,16 @@ impl Overlay {
 
     fn draw(&mut self, scene: &Scene<'_>, dpi: u32) -> windows::core::Result<()> {
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::new(self.window.handle())?);
+            self.renderer = Some(Renderer::new(self.window.handle()).inspect_err(|error| {
+                tracing::warn!(%error, "could not create the overlay renderer");
+            })?);
+            tracing::info!("overlay renderer created");
         }
         let renderer = self.renderer.as_mut().expect("renderer was just created");
         let result = renderer.draw(scene, dpi);
         if result.is_err() {
             // Most failures are device losses; start over with a new device next time.
+            tracing::info!("dropping the overlay renderer after a drawing error");
             self.renderer = None;
         }
         result

@@ -213,9 +213,20 @@ impl Renderer {
             let outline = compositor.CreateRoundedRectangleGeometry()?;
             card.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
             // Without transparency effects Windows draws the flyout opaque, too.
-            let blurred = theme::transparency_enabled()
-                .then(|| compositor.TryCreateBlurredWallpaperBackdropBrush().ok())
-                .flatten();
+            let blurred = if theme::transparency_enabled() {
+                compositor
+                    .TryCreateBlurredWallpaperBackdropBrush()
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, "no blurred wallpaper; the overlay is opaque");
+                    })
+                    .ok()
+            } else {
+                tracing::info!("transparency effects are off; the overlay is opaque");
+                None
+            };
+            if blurred.is_some() {
+                tracing::info!("overlay background: blurred wallpaper (Mica)");
+            }
             let wallpaper: CompositionBrush = match blurred {
                 Some(wallpaper) => wallpaper.cast()?,
                 None => compositor
@@ -752,8 +763,15 @@ fn create_d3d_device() -> Result<ID3D11Device> {
                 None,
             )
         };
-        if result.is_ok() {
-            break;
+        match &result {
+            Ok(()) => {
+                tracing::info!(
+                    software = driver == D3D_DRIVER_TYPE_WARP,
+                    "overlay graphics device created"
+                );
+                break;
+            }
+            Err(error) => tracing::warn!(%error, ?driver, "overlay graphics device failed"),
         }
     }
     result?;
