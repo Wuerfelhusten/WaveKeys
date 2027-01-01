@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.3
+
+### Fixed
+
+- WaveKeys closes right away when an update or the installer replaces it. Before, an update took
+  about 3 seconds longer, and running the installer yourself about 30 seconds.
+
 ## 2.0.2
 
 ### Fixed

@@ -34,8 +34,8 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT,
                 HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassW,
                 SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-                WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_NCHITTEST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+                WM_CAPTURECHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
                 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
@@ -294,6 +294,15 @@ unsafe extern "system" fn window_proc(
         WM_MOUSELEAVE => {
             TRACKING_LEAVE.with(|cell| cell.set(false));
             dispatch(Pointer::Leave);
+            LRESULT(0)
+        }
+        // Windows shuts down or an installer replaces WaveKeys. It next closes
+        // all top-level windows, including the one winit receives
+        // `quit_event_loop` through, so a later quit would have no effect. This
+        // window always exists; the instance window is message-only and does
+        // not get this message.
+        WM_ENDSESSION if wparam.0 != 0 => {
+            let _ = slint::quit_event_loop();
             LRESULT(0)
         }
         // SAFETY: default handling of all other messages.
