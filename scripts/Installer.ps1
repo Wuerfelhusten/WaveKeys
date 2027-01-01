@@ -36,7 +36,7 @@ if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found' }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { throw 'Visual Studio or its build tools not found' }
 $runtime = & $vswhere -latest -products * -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' |
-    Sort-Object { [version](Get-Item $_).VersionInfo.FileVersion } | Select-Object -Last 1
+    Sort-Object { (Get-Item $_).VersionInfo.FileVersionRaw } | Select-Object -Last 1
 if (-not $runtime) { throw 'vcruntime140.dll not found in Visual Studio' }
 
 $output = Join-Path $target 'installer'

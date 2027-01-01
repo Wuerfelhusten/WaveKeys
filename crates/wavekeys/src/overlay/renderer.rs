@@ -777,20 +777,6 @@ impl From<Rect> for D2D_RECT_F {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn speaker_waves_follow_the_level() {
-        assert_eq!(speaker_glyph(0.0, false), GLYPH_VOLUME[0]);
-        assert_eq!(speaker_glyph(20.0, false), GLYPH_VOLUME[1]);
-        assert_eq!(speaker_glyph(50.0, false), GLYPH_VOLUME[2]);
-        assert_eq!(speaker_glyph(100.0, false), GLYPH_VOLUME[3]);
-        assert_eq!(speaker_glyph(100.0, true), GLYPH_MUTE);
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Which {
     Shadow,
@@ -842,5 +828,19 @@ fn card_background(compositor: &Compositor) -> Result<CompositionBrush> {
             tracing::warn!(%error, "no Mica for the overlay; it is opaque");
             opaque()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaker_waves_follow_the_level() {
+        assert_eq!(speaker_glyph(0.0, false), GLYPH_VOLUME[0]);
+        assert_eq!(speaker_glyph(20.0, false), GLYPH_VOLUME[1]);
+        assert_eq!(speaker_glyph(50.0, false), GLYPH_VOLUME[2]);
+        assert_eq!(speaker_glyph(100.0, false), GLYPH_VOLUME[3]);
+        assert_eq!(speaker_glyph(100.0, true), GLYPH_MUTE);
     }
 }
