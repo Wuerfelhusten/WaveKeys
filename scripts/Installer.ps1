@@ -2,7 +2,8 @@
 #
 # Builds the release executable and the Inno Setup installer:
 #   <target>\installer\WaveKeys-<version>-setup.exe and its .sha256 file.
-# <target> is $env:CARGO_TARGET_DIR, or .\target. Needs Inno Setup 6.
+# <target> is $env:CARGO_TARGET_DIR, or .\target. Needs Inno Setup 6
+# and the Visual Studio C++ build tools, whose vcruntime140.dll the installer ships.
 
 param([switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
@@ -32,9 +33,16 @@ $iscc = @(
 ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found' }
 
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $vswhere)) { throw 'Visual Studio or its build tools not found' }
+$runtime = & $vswhere -latest -products * -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' |
+    Sort-Object { [version](Get-Item $_).VersionInfo.FileVersion } | Select-Object -Last 1
+if (-not $runtime) { throw 'vcruntime140.dll not found in Visual Studio' }
+
 $output = Join-Path $target 'installer'
 & $iscc /Q "/O$output" "/DAppVersion=$version" "/DFileVersion=$numeric" `
-    "/DBinary=$binary" "/DIcon=$($icon.FullName)" (Join-Path $root 'installer\WaveKeys.iss')
+    "/DBinary=$binary" "/DIcon=$($icon.FullName)" "/DRuntime=$runtime" `
+    (Join-Path $root 'installer\WaveKeys.iss')
 if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
 
 $setup = Join-Path $output "WaveKeys-$version-setup.exe"

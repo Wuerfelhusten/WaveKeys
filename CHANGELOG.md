@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2
+
+### Fixed
+
+- WaveKeys starts on PCs without the Microsoft Visual C++ runtime. The installer now includes
+  the file it needs, `VCRUNTIME140.dll`.
+- Uninstalling ends a running WaveKeys first. Before, it kept running and its files stayed.
+
 ## 2.0.1
 
 ### Fixed

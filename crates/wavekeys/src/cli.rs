@@ -2,7 +2,7 @@
 
 //! Diagnostic command line.
 
-use crate::platform::autostart;
+use crate::platform::{autostart, instance};
 use anyhow::Context as _;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::time::Duration;
@@ -33,6 +33,8 @@ pub enum Command {
         #[arg(value_enum)]
         action: AutostartAction,
     },
+    /// End the running WaveKeys; the uninstaller does this first.
+    Quit,
     /// Start the tray app (the default; accepted for 1.x autostart entries).
     #[command(hide = true)]
     Serve,
@@ -44,6 +46,9 @@ pub enum AutostartAction {
     Disable,
     Status,
 }
+
+/// How long `quit` waits for the running instance to exit.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Runs a diagnostic command.
 pub fn run(command: Command) -> anyhow::Result<()> {
@@ -62,6 +67,7 @@ pub fn run(command: Command) -> anyhow::Result<()> {
             println!("Start with Windows: {state}");
             Ok(())
         }
+        Command::Quit => instance::quit_running(QUIT_WAIT),
         Command::Inspect => block_on(inspect()),
         Command::Listen => block_on(listen()),
         Command::Serve => unreachable!("handled by main"),

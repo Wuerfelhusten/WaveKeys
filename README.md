@@ -56,6 +56,7 @@ for a week.
 wavekeys inspect                           Print the mixes, channels and output devices
 wavekeys listen                            Print Wave Link notifications until Ctrl+C
 wavekeys autostart enable|disable|status   Start with Windows
+wavekeys quit                              End the running WaveKeys
 ```
 
 ## Building
@@ -67,7 +68,12 @@ cargo build --release --locked -p wavekeys
 ```
 
 `scripts\Verify.bat Full` checks formatting, runs Clippy with warnings as errors, runs
-all tests and builds the release executable.
+all tests and builds the release executable. `scripts\Installer.ps1` builds the installer
+and needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
+The program needs `VCRUNTIME140.dll`, which is not part of Windows. The installer ships it
+next to the executable; without the installer, install the
+[Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
 
 The workspace has three crates:
 

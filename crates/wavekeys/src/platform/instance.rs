@@ -13,12 +13,17 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT,
+            WAIT_OBJECT_0, WPARAM,
         },
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        },
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, HWND_MESSAGE,
-            PostMessageW, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WNDCLASSW,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
+            GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW, RegisterClassW, WINDOW_EX_STYLE,
+            WINDOW_STYLE, WM_APP, WM_CLOSE, WNDCLASSW,
         },
     },
     core::{PCWSTR, w},
@@ -91,9 +96,39 @@ pub fn acquire(on_activate: impl Fn() + 'static, wait: Duration) -> anyhow::Resu
     Ok(Startup::First(InstanceGuard { mutex, window }))
 }
 
-fn activate_running() {
+/// Ends the running instance, if any, and waits until its process has exited,
+/// so that its files can be deleted.
+pub fn quit_running(wait: Duration) -> anyhow::Result<()> {
+    let Some(window) = running_window() else {
+        return Ok(());
+    };
+    let mut id = 0;
+    // SAFETY: `id` outlives the call; a stale window only leaves it at 0.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut id)) };
+    // SAFETY: opens the process only for waiting.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }
+        .context("open the running WaveKeys")?;
+    // SAFETY: `process` is valid until it is closed below.
+    let result = unsafe {
+        PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0))
+            .map(|()| WaitForSingleObject(process, wait.as_millis() as u32))
+    };
+    // SAFETY: `process` was opened above and is closed once.
+    let _ = unsafe { CloseHandle(process) };
+    if result.context("ask WaveKeys to exit")? != WAIT_OBJECT_0 {
+        bail!("WaveKeys did not exit in time");
+    }
+    Ok(())
+}
+
+/// The message window of the running instance.
+fn running_window() -> Option<HWND> {
     // SAFETY: searching message-only windows by class name.
-    if let Ok(window) = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, CLASS, PCWSTR::null()) } {
+    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, CLASS, PCWSTR::null()) }.ok()
+}
+
+fn activate_running() {
+    if let Some(window) = running_window() {
         // SAFETY: posting a private message to the other instance's window.
         let _ = unsafe { PostMessageW(Some(window), WM_ACTIVATE_INSTANCE, WPARAM(0), LPARAM(0)) };
     }
@@ -145,6 +180,10 @@ unsafe extern "system" fn window_proc(
                 callback();
             }
         });
+        return LRESULT(0);
+    }
+    if message == WM_CLOSE {
+        let _ = slint::quit_event_loop();
         return LRESULT(0);
     }
     // SAFETY: default handling of all other messages.

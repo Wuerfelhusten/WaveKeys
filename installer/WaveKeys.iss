@@ -10,6 +10,7 @@
 ;   /DFileVersion=2.0.0.0     numeric version for the file properties
 ;   /DBinary=<path>           release build of wavekeys.exe
 ;   /DIcon=<path>             application icon
+;   /DRuntime=<path>          vcruntime140.dll from Visual Studio
 ;   /O<dir>                   output directory
 
 #ifndef AppVersion
@@ -52,6 +53,9 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
 [Files]
 Source: "{#Binary}"; DestDir: "{app}"; DestName: "WaveKeys.exe"; Flags: ignoreversion
+; Not part of Windows. Next to the program it needs no administrator rights, unlike the
+; Visual C++ Redistributable.
+Source: "{#Runtime}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\WaveKeys"; Filename: "{app}\WaveKeys.exe"
@@ -63,4 +67,6 @@ Filename: "{app}\WaveKeys.exe"; Description: "{cm:LaunchProgram,WaveKeys}"; Flag
 Filename: "{app}\WaveKeys.exe"; Parameters: "--after-update"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
+; A running program cannot be deleted.
+Filename: "{app}\WaveKeys.exe"; Parameters: "quit"; Flags: runhidden waituntilterminated; RunOnceId: "Quit"
 Filename: "{app}\WaveKeys.exe"; Parameters: "autostart disable"; Flags: runhidden waituntilterminated; RunOnceId: "DisableAutostart"
